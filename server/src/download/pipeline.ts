@@ -168,14 +168,27 @@ function uniquePath(target: string): string {
   throw new Error('同名文件过多')
 }
 
-/** ALAC(m4a) → 真正的 FLAC 文件（无损转无损），保留标签与内嵌封面。 */
-async function convertToFlac(src: string): Promise<string> {
+/**
+ * ALAC(m4a) → FLAC，保留标签与内嵌封面。
+ * compat=true 时降为 16bit / 44.1kHz 立体声（CD 规格）：Apple 的 ALAC 常是 24bit，
+ * 部分播放器（如飞牛播放器）无法解码 24bit FLAC，降规格可保证兼容。
+ */
+export function flacConvertArgs(src: string, dst: string, compat: boolean): string[][] {
+  const compatArgs = compat ? ['-ar', '44100', '-ac', '2', '-sample_fmt', 's16'] : []
+  const common = ['-hide_banner', '-loglevel', 'error', '-y', '-i', src, '-map', '0:a', ...compatArgs, '-map_metadata', '0', '-c:a', 'flac']
+  return [
+    [...common, '-map', '0:v', '-c:v', 'copy', '-disposition:v', 'attached_pic', dst],
+    [...common, dst],
+  ]
+}
+
+async function convertToFlac(src: string, compat = false): Promise<string> {
   const dst = src.replace(/\.m4a$/i, '.flac')
-  const base = ['-hide_banner', '-loglevel', 'error', '-y', '-i', src, '-map', '0:a']
+  const [withCover, withoutCover] = flacConvertArgs(src, dst, compat)
   try {
-    await execFileAsync('ffmpeg', [...base, '-map', '0:v', '-c:v', 'copy', '-disposition:v', 'attached_pic', '-map_metadata', '0', '-c:a', 'flac', dst])
+    await execFileAsync('ffmpeg', withCover)
   } catch {
-    await execFileAsync('ffmpeg', [...base, '-map_metadata', '0', '-c:a', 'flac', dst])
+    await execFileAsync('ffmpeg', withoutCover)
   }
   await fs.promises.rm(src, { force: true })
   return dst
@@ -275,7 +288,7 @@ async function processAppleTask(task: TaskRow): Promise<void> {
       for (const f of got) {
         if (/\.m4a$/i.test(f)) {
           try {
-            converted.push(await convertToFlac(f))
+            converted.push(await convertToFlac(f, settings.appleFlacCompat))
           } catch {
             converted.push(f)
           }
@@ -424,7 +437,7 @@ async function tryAppleFallback(
   updateTask(task.id, { status: 'verifying', progress: 80 })
   let rawFile = produced[0]
   try {
-    if (/\.m4a$/i.test(rawFile)) rawFile = await convertToFlac(rawFile)
+    if (/\.m4a$/i.test(rawFile)) rawFile = await convertToFlac(rawFile, settings.appleFlacCompat)
   } catch (err) {
     return { ok: false, reason: `ALAC 转 FLAC 失败：${err instanceof Error ? err.message : String(err)}` }
   }

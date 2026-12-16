@@ -27,6 +27,7 @@ const settingsSchema = z.object({
   appleCodec: z.enum(['alac', 'atmos', 'aac']).optional(),
   appleDualDownload: z.boolean().optional(),
   appleConvertFlac: z.boolean().optional(),
+  appleFlacCompat: z.boolean().optional(),
   appleLyricType: z.enum(['syllable', 'line']).optional(),
   appleLyricFormat: z.enum(['lrc', 'ttml']).optional(),
   appleEmbedLyric: z.boolean().optional(),
