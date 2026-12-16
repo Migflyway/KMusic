@@ -7,7 +7,10 @@ const REQUEST_TIMEOUT_MS = 10_000
 const DEDUPE_TTL_MS = 7 * 24 * 3600_000
 const RATE_WINDOW_MS = 60_000
 const RATE_MAX = 20
-const MAX_MESSAGE_BYTES = 2048
+const MAX_TEXT_BYTES = 2048
+const MAX_CARD_TITLE_BYTES = 128
+const MAX_CARD_DESC_BYTES = 512
+const MAX_CARD_URL_BYTES = 2048
 
 export type WecomResult =
   | { ok: true; warning?: string }
@@ -65,6 +68,8 @@ class WecomError extends Error {
     message: string,
     public errcode?: number,
     public errmsg?: string,
+    /** 企微接口明确拒绝（有 errcode 或非 2xx HTTP），可回退其它 msgtype；网络/超时不算 */
+    public rejected = false,
   ) {
     super(message)
   }
@@ -130,7 +135,7 @@ function parseJsonObject(text: string): Record<string, any> {
   } catch {
     /* ignore */
   }
-  throw new WecomError('企业微信响应格式异常')
+  throw new WecomError('企业微信响应格式异常', undefined, undefined, true)
 }
 
 async function getAccessToken(cfg: WecomConfig): Promise<string> {
@@ -148,11 +153,16 @@ async function getAccessToken(cfg: WecomConfig): Promise<string> {
     } catch (err) {
       throw toWecomError(err)
     }
-    if (!res.ok) throw new WecomError(`企业微信 HTTP 状态 ${res.status}`)
+    if (!res.ok) throw new WecomError(`企业微信 HTTP 状态 ${res.status}`, undefined, undefined, true)
     const value = parseJsonObject(await res.text())
     const code = value.errcode
     if (code !== 0 || typeof value.access_token !== 'string' || !value.access_token) {
-      throw new WecomError(`获取企业微信令牌失败，错误码 ${code ?? 'unknown'}`, code, sanitizeErrmsg(value.errmsg))
+      throw new WecomError(
+        `获取企业微信令牌失败，错误码 ${code ?? 'unknown'}`,
+        code,
+        sanitizeErrmsg(value.errmsg),
+        true,
+      )
     }
     const lifetimeRaw = Number(value.expires_in ?? 7200)
     const lifetime = Number.isFinite(lifetimeRaw) && lifetimeRaw > 0 ? lifetimeRaw : 7200
@@ -252,14 +262,12 @@ export function capturePublicBaseUrl(headers: Record<string, unknown>): void {
 }
 
 // ---------- 发送 ----------
-async function sendRaw(cfg: WecomConfig, content: string): Promise<string | undefined> {
+async function sendPayload(cfg: WecomConfig, payload: Record<string, unknown>): Promise<string | undefined> {
   const key = configKey(cfg)
-  // 企业微信自建应用 message/send 支持 markdown（≤2048 字节 UTF-8）
   const body = {
     touser: cfg.toUser,
     agentid: cfg.agentId,
-    msgtype: 'markdown',
-    markdown: { content: clipBytes(content, MAX_MESSAGE_BYTES) },
+    ...payload,
     enable_duplicate_check: 1,
     duplicate_check_interval: 60,
   }
@@ -277,7 +285,7 @@ async function sendRaw(cfg: WecomConfig, content: string): Promise<string | unde
     } catch (err) {
       throw toWecomError(err)
     }
-    if (!res.ok) throw new WecomError(`企业微信 HTTP 状态 ${res.status}`)
+    if (!res.ok) throw new WecomError(`企业微信 HTTP 状态 ${res.status}`, undefined, undefined, true)
     const value = parseJsonObject(await res.text())
     const code = value.errcode
     if ((code === 40014 || code === 42001) && attempt === 0) {
@@ -286,14 +294,19 @@ async function sendRaw(cfg: WecomConfig, content: string): Promise<string | unde
       continue
     }
     if (code !== 0) {
-      throw new WecomError(`企业微信发送失败，错误码 ${code ?? 'unknown'}`, code, sanitizeErrmsg(value.errmsg))
+      throw new WecomError(
+        `企业微信发送失败，错误码 ${code ?? 'unknown'}`,
+        code,
+        sanitizeErrmsg(value.errmsg),
+        true,
+      )
     }
     if (value.invaliduser || value.invalidparty || value.invalidtag || value.unlicenseduser) {
       return '企业微信已接受消息，但部分接收人无效或无接口许可，请检查应用可见范围'
     }
     return undefined
   }
-  throw new WecomError('企业微信令牌刷新后发送仍失败')
+  throw new WecomError('企业微信令牌刷新后发送仍失败', undefined, undefined, true)
 }
 
 // ---------- 限流与去重 ----------
@@ -330,27 +343,17 @@ function clipBytes(text: string, limit: number): string {
   return buf.toString('utf8').replace(/\uFFFD+$/g, '') + '…'
 }
 
-/** 动态文本清洗：折叠空白、截断、避免破坏 markdown 结构 */
-function mdText(value: unknown, limit: number): string {
+/** 动态文本清洗：折叠空白、截断 */
+function plainText(value: unknown, limit: number): string {
   const s = String(value ?? '')
     .replace(/\s+/g, ' ')
     .trim()
   if (!s) return ''
-  const clipped = s.length > limit ? s.slice(0, limit - 1) + '…' : s
-  return clipped.replace(/\*/g, '＊').replace(/`/g, "'").replace(/\[/g, '［').replace(/\]/g, '］')
+  return s.length > limit ? s.slice(0, limit - 1) + '…' : s
 }
 
-function quoteLines(lines: string[]): string {
-  return lines
-    .filter((l) => Boolean(l && l.trim()))
-    .map((l) => `> ${l}`)
-    .join('\n')
-}
-
-function joinSections(sections: string[]): string {
-  return sections
-    .filter((s) => Boolean(s && s.trim()))
-    .join('\n\n')
+function escapeHtml(text: string): string {
+  return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
 }
 
 function formatSize(bytes?: number): string {
@@ -406,22 +409,78 @@ function qualityLabel(quality?: string): string {
     .join(' + ')
 }
 
-function titleBlock(title?: string, artists?: string): string {
-  const t = mdText(title, 60)
-  const a = mdText(artists, 40)
-  if (t && a) return `**${t}** · ${a}`
-  if (t) return `**${t}**`
-  if (a) return a
-  return ''
+/** 一条消息的统一结构：textcard（有链接时）+ 纯文本回退 */
+export interface FormattedMessage {
+  /** textcard 标题（≤128 字节） */
+  title: string
+  /** textcard 描述 HTML 片段（≤512 字节）：<div class="normal"> / <div class="gray"> */
+  description: string
+  /** 跳转链接；没有对外地址时为空字符串 */
+  url: string
+  /** 纯文本回退内容（不用 markdown 符号） */
+  text: string
 }
 
-function trailingLink(url: string, label: string): string {
-  return url ? `[${label}](${url})` : ''
+interface CardLine {
+  text: string
+  gray?: boolean
 }
 
-/** 生成事件消息的 markdown 文本（企业微信自建应用 markdown 子集） */
-export function formatEventMarkdown(ev: NotifyEvent, site = ''): string {
+/** 按企业微信 textcard 限制拼 HTML 描述（仅 normal / gray 两种受支持样式），超长按字节截断 */
+export function buildCardDescription(lines: CardLine[], maxBytes = MAX_CARD_DESC_BYTES): string {
+  const parts: string[] = []
+  let used = 0
+  for (const line of lines) {
+    const clean = plainText(line.text, 200)
+    if (!clean) continue
+    const open = `<div class="${line.gray ? 'gray' : 'normal'}">`
+    const close = '</div>'
+    const remaining = maxBytes - used - Buffer.byteLength(open + close)
+    if (remaining < 4) break
+    const escaped = escapeHtml(clean)
+    if (Buffer.byteLength(escaped) <= remaining) {
+      parts.push(open + escaped + close)
+      used += Buffer.byteLength(open + escaped + close)
+      continue
+    }
+    // 截断纯文本后再转义，确保不切坏标签/实体
+    let cut = clean
+    while (cut.length > 0 && Buffer.byteLength(escapeHtml(cut + '…')) > remaining) cut = cut.slice(0, -1)
+    parts.push(open + escapeHtml(cut) + '…' + close)
+    break
+  }
+  return parts.length ? parts.join('') : '<div class="normal">KMusic 通知</div>'
+}
+
+function cardTitle(text: string): string {
+  return clipBytes(plainText(text, 200), MAX_CARD_TITLE_BYTES)
+}
+
+function buildMessage(
+  title: string,
+  lines: CardLine[],
+  url: string,
+  textBody: string[],
+): FormattedMessage {
+  const cleanUrl = url && Buffer.byteLength(url, 'utf8') <= MAX_CARD_URL_BYTES ? url : ''
+  const plainLines = textBody.map((l) => l.trim()).filter(Boolean)
+  if (cleanUrl) plainLines.push(`在 KMusic 中查看：${cleanUrl}`)
+  return {
+    title: cardTitle(title),
+    description: buildCardDescription(lines),
+    url: cleanUrl,
+    text: clipBytes(plainLines.join('\n'), MAX_TEXT_BYTES),
+  }
+}
+
+/** 生成事件消息（textcard 字段 + 纯文本回退） */
+export function formatEvent(ev: NotifyEvent, site = ''): FormattedMessage {
   const base = normalizeOrigin(site)
+  const person = (title?: string, artists?: string) => {
+    const t = plainText(title, 60)
+    const a = plainText(artists, 40)
+    return t && a ? `${t} - ${a}` : t || a
+  }
   switch (ev.type) {
     case 'done': {
       const spec = [
@@ -432,80 +491,77 @@ export function formatEventMarkdown(ev: NotifyEvent, site = ''): string {
       ]
         .filter(Boolean)
         .join(' · ')
-      const album = mdText(ev.album, 40)
-      const quote = quoteLines([
-        album ? `专辑：${album}` : '',
-        spec ? `规格：${spec}` : '',
-      ])
-      return clipBytes(
-        joinSections([
-          '### 🎵 下载完成',
-          titleBlock(ev.title, ev.artists),
-          quote,
-          trailingLink(base ? `${base}/tasks?task=${ev.taskId}` : '', '在 KMusic 中查看 ›'),
-        ]),
-        MAX_MESSAGE_BYTES,
-      )
+      const album = plainText(ev.album, 40)
+      const lines: CardLine[] = [
+        { text: person(ev.title, ev.artists) },
+        ...(album ? [{ text: `专辑：${album}`, gray: true }] : []),
+        ...(spec ? [{ text: `规格：${spec}`, gray: true }] : []),
+      ]
+      const text = [
+        '🎵 KMusic 下载完成',
+        person(ev.title, ev.artists),
+        ...(album ? [`专辑：${album}`] : []),
+        ...(spec ? [`规格：${spec}`] : []),
+      ]
+      return buildMessage(`🎵 下载完成 · ${person(ev.title, ev.artists)}`, lines, base ? `${base}/tasks?task=${ev.taskId}` : '', text)
     }
     case 'failed': {
-      const quote = quoteLines([
-        providerLabel(ev.provider) ? `来源：${providerLabel(ev.provider)}` : '',
-        `原因：${mdText(ev.error || '未知错误', 300)}`,
-      ])
-      return clipBytes(
-        joinSections([
-          '### ⚠️ 下载失败',
-          titleBlock(ev.title, ev.artists),
-          quote,
-          trailingLink(base ? `${base}/tasks?task=${ev.taskId}` : '', '在 KMusic 中查看 ›'),
-        ]),
-        MAX_MESSAGE_BYTES,
-      )
+      const source = providerLabel(ev.provider)
+      const reason = plainText(ev.error || '未知错误', 260)
+      const lines: CardLine[] = [
+        { text: person(ev.title, ev.artists) },
+        ...(source ? [{ text: `来源：${source}`, gray: true }] : []),
+        { text: `原因：${reason}`, gray: true },
+      ]
+      const text = [
+        '⚠️ KMusic 下载失败',
+        person(ev.title, ev.artists),
+        ...(source ? [`来源：${source}`] : []),
+        `原因：${reason}`,
+      ]
+      return buildMessage(`⚠️ 下载失败 · ${person(ev.title, ev.artists)}`, lines, base ? `${base}/tasks?task=${ev.taskId}` : '', text)
     }
     case 'subscription': {
-      const tracks = (ev.tracks || []).map((t) => mdText(t, 80)).filter(Boolean)
-      const shown = tracks.slice(0, 8)
-      const lines: string[] = [`新增 **${ev.queued}** 首`]
-      if (ev.skipped && ev.skipped > 0) lines.push(`跳过 ${ev.skipped} 首（已存在或命中屏蔽词）`)
-      for (const t of shown) lines.push(`· ${t}`)
-      if (ev.queued > shown.length) lines.push(`… 等共 ${ev.queued} 首`)
-      if (!tracks.length && ev.message) lines.push(mdText(ev.message, 120))
-      return clipBytes(
-        joinSections([
-          '### 🔔 订阅更新',
-          titleBlock(ev.name),
-          quoteLines(lines),
-          trailingLink(base ? `${base}/playlists` : '', '在 KMusic 中查看 ›'),
-        ]),
-        MAX_MESSAGE_BYTES,
-      )
+      const name = plainText(ev.name, 60) || '订阅'
+      const tracks = (ev.tracks || []).map((t) => plainText(t, 60)).filter(Boolean)
+      const shown = tracks.slice(0, 6)
+      const summary = `新增 ${ev.queued} 首${ev.skipped && ev.skipped > 0 ? ` · 跳过 ${ev.skipped} 首` : ''}`
+      const lines: CardLine[] = [{ text: summary }]
+      if (shown.length) {
+        for (const t of shown) lines.push({ text: `· ${t}`, gray: true })
+        if (ev.queued > shown.length) lines.push({ text: `… 等共 ${ev.queued} 首`, gray: true })
+      } else if (ev.message) {
+        lines.push({ text: plainText(ev.message, 80), gray: true })
+      }
+      const text = ['🔔 KMusic 订阅更新', name, summary, ...shown.map((t) => `· ${t}`)]
+      if (ev.queued > shown.length) text.push(`… 等共 ${ev.queued} 首`)
+      return buildMessage(`🔔 订阅更新 · ${name}`, lines, base ? `${base}/playlists` : '', text)
     }
     case 'subscriptionFailed': {
-      return clipBytes(
-        joinSections([
-          '### ⚠️ 订阅扫描失败',
-          titleBlock(ev.name),
-          quoteLines([`原因：${mdText(ev.error || '未知错误', 300)}`]),
-          trailingLink(base ? `${base}/playlists` : '', '在 KMusic 中查看 ›'),
-        ]),
-        MAX_MESSAGE_BYTES,
-      )
+      const name = plainText(ev.name, 60) || '订阅'
+      const reason = plainText(ev.error || '未知错误', 260)
+      const lines: CardLine[] = [{ text: name }, { text: `原因：${reason}`, gray: true }]
+      const text = ['⚠️ KMusic 订阅扫描失败', name, `原因：${reason}`]
+      return buildMessage(`⚠️ 订阅扫描失败 · ${name}`, lines, base ? `${base}/playlists` : '', text)
     }
   }
 }
 
-export function formatTestMessage(site = '', now = new Date()): string {
+export function formatTestMessage(site = '', now = new Date()): FormattedMessage {
   const base = normalizeOrigin(site)
   const time = formatTime(now)
-  return clipBytes(
-    joinSections([
-      '### ✅ 企业微信推送测试',
-      '**KMusic** 已成功连接企业微信',
-      quoteLines(['下载完成 · 下载失败 · 订阅更新', time ? `发送时间：${time}` : '']),
-      trailingLink(base, '打开 KMusic ›'),
-    ]),
-    MAX_MESSAGE_BYTES,
-  )
+  const lines: CardLine[] = [
+    { text: 'KMusic 企业微信推送配置已生效' },
+    { text: '可接收：下载完成 · 下载失败 · 订阅更新', gray: true },
+    ...(time ? [{ text: `发送时间：${time}`, gray: true }] : []),
+  ]
+  const text = [
+    '✅ KMusic 企业微信推送测试',
+    'KMusic 企业微信推送配置已生效',
+    '可接收：下载完成 · 下载失败 · 订阅更新',
+    ...(time ? [`发送时间：${time}`] : []),
+  ]
+  return buildMessage('✅ KMusic 企业微信推送测试', lines, base, text)
 }
 
 function eventKey(ev: NotifyEvent): string {
@@ -514,8 +570,41 @@ function eventKey(ev: NotifyEvent): string {
 }
 
 // ---------- 对外接口 ----------
-/** 发送一条 markdown 消息；任何失败只返回脱敏结果，不抛异常 */
-export async function sendWecomMarkdown(content: string): Promise<WecomResult> {
+async function sendMessage(cfg: WecomConfig, msg: FormattedMessage): Promise<WecomResult> {
+  let warning: string | undefined
+  if (msg.url) {
+    try {
+      warning = await sendPayload(cfg, {
+        msgtype: 'textcard',
+        textcard: {
+          title: msg.title,
+          description: msg.description,
+          url: msg.url,
+          btntxt: '查看详情',
+        },
+      })
+      return warning ? { ok: true, warning } : { ok: true }
+    } catch (err) {
+      const we = toWecomError(err)
+      // 企微明确拒绝 textcard（不支持/参数被拒）时回退纯文本；网络/超时直接失败
+      if (!we.rejected) return { ok: false, error: we.message, errcode: we.errcode, errmsg: we.errmsg }
+      logEvent('warn', '推送', '企业微信 textcard 未被接受，回退纯文本', `错误码 ${we.errcode ?? 'unknown'}`)
+    }
+  }
+  try {
+    warning = await sendPayload(cfg, {
+      msgtype: 'text',
+      text: { content: msg.text },
+    })
+    return warning ? { ok: true, warning } : { ok: true }
+  } catch (err) {
+    const we = toWecomError(err)
+    return { ok: false, error: we.message, errcode: we.errcode, errmsg: we.errmsg }
+  }
+}
+
+/** 发送一条结构化通知（textcard 优先，失败回退纯文本）；任何失败只返回脱敏结果，不抛异常 */
+export async function sendWecomMessage(msg: FormattedMessage): Promise<WecomResult> {
   try {
     const cfgResult = readConfig()
     if (!cfgResult.ok) return { ok: false, error: cfgResult.error }
@@ -523,9 +612,13 @@ export async function sendWecomMarkdown(content: string): Promise<WecomResult> {
       logEvent('warn', '推送', '企业微信发送过于频繁，已跳过')
       return { ok: false, error: '推送过于频繁，请稍后再试' }
     }
-    const warning = await sendRaw(cfgResult.cfg, content)
-    if (warning) logEvent('warn', '推送', '企业微信发送提示', warning)
-    return warning ? { ok: true, warning } : { ok: true }
+    const result = await sendMessage(cfgResult.cfg, msg)
+    if (result.ok) {
+      if (result.warning) logEvent('warn', '推送', '企业微信发送提示', result.warning)
+    } else {
+      logEvent('warn', '推送', '企业微信发送失败', result.error)
+    }
+    return result
   } catch (err) {
     const we = toWecomError(err)
     logEvent('warn', '推送', '企业微信发送失败', we.message)
@@ -535,7 +628,7 @@ export async function sendWecomMarkdown(content: string): Promise<WecomResult> {
 
 /** 发送测试消息（使用已保存的配置） */
 export async function sendWecomTest(): Promise<WecomResult> {
-  const result = await sendWecomMarkdown(formatTestMessage(resolveSiteUrl()))
+  const result = await sendWecomMessage(formatTestMessage(resolveSiteUrl()))
   if (result.ok) logEvent('info', '推送', '企业微信测试消息已发送')
   return result
 }
@@ -548,9 +641,9 @@ export function notifyEvent(ev: NotifyEvent): void {
     if ((ev.type === 'done' && !s.wecomNotifyDone) || (ev.type === 'failed' && !s.wecomNotifyFailed)) return
     if ((ev.type === 'subscription' || ev.type === 'subscriptionFailed') && !s.wecomNotifySubscription) return
     if (!claimOnce(eventKey(ev))) return
-    const content = formatEventMarkdown(ev, resolveSiteUrl())
-    void sendWecomMarkdown(content).catch(() => {
-      /* sendWecomMarkdown 已兜底 */
+    const msg = formatEvent(ev, resolveSiteUrl())
+    void sendWecomMessage(msg).catch(() => {
+      /* sendWecomMessage 已兜底 */
     })
   } catch {
     /* 通知失败不影响主流程 */

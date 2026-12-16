@@ -393,7 +393,7 @@ onMounted(async () => {
                 <input v-model="form.wecomApiBase" spellcheck="false" autocomplete="off" class="mt-1 w-full rounded-xl border border-white/10 bg-black/40 px-3 py-2 font-mono text-xs text-zinc-200 outline-none focus:border-violet-400/40" placeholder="https://qyapi.weixin.qq.com" />
               </label>
             </div>
-            <p class="mt-2 text-[10px] leading-relaxed text-zinc-600">消息为 markdown 排版，Secret 加密保存、接口不回显；接收人多个用逗号分隔，@all 表示应用可见范围内全部成员。对外地址用于消息里的跳转链接；API 地址留空使用官方地址，仅在自建反向代理时修改。</p>
+            <p class="mt-2 text-[10px] leading-relaxed text-zinc-600">消息优先以企业微信图文卡片（textcard）发送，不支持时自动回退纯文本；Secret 加密保存、接口不回显；接收人多个用逗号分隔，@all 表示应用可见范围内全部成员。对外地址用于消息里的跳转链接；API 地址留空使用官方地址，仅在自建反向代理时修改。</p>
           </section>
 
           <section class="k-card rise p-5">
