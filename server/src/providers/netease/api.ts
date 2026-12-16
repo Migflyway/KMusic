@@ -165,7 +165,9 @@ export async function getProfile(cookie: string) {
 const LEVEL: Record<Quality, string> = { hires: 'hires', flac: 'lossless', '320': 'exhigh', '128': 'standard' }
 
 export async function getUrl(id: string, quality: Quality, cookie?: string) {
-  const data = await call<any>('/song/url/v1', { id, level: LEVEL[quality] }, cookie)
+  // 不传 crypto 时 NeteaseCloudMusicApi 默认走 eapi，网易云风控会对 /song/url/v1 返回 -460（上游 HTTP 400）
+  // 显式指定 weapi 可稳定拿到播放地址
+  const data = await call<any>('/song/url/v1', { id, level: LEVEL[quality], crypto: 'weapi' }, cookie)
   const item = data?.data?.[0]
   if (!item?.url) return null
   const type = String(item.type || '').toLowerCase()
