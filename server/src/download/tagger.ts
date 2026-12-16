@@ -6,12 +6,22 @@ import { xmlEscape } from './naming.js'
 
 const exec = promisify(execFile)
 
+export interface ProbeTags {
+  albumArtist?: string
+  date?: string
+  track?: string
+  hasLyric?: boolean
+}
+
 export interface ProbeResult {
   duration: number
   bitRate: number
   formatName: string
   codec: string
   sampleRate: number
+  bitsPerSample: number
+  channels: number
+  tags: ProbeTags
 }
 
 export async function probe(file: string): Promise<ProbeResult> {
@@ -22,12 +32,26 @@ export async function probe(file: string): Promise<ProbeResult> {
   )
   const data = JSON.parse(stdout)
   const audio = (data.streams || []).find((s: any) => s.codec_type === 'audio') || {}
+  const rawTags: Record<string, unknown> = { ...(data.format?.tags || {}), ...(audio.tags || {}) }
+  const tags: Record<string, string> = {}
+  for (const [k, v] of Object.entries(rawTags)) {
+    if (v !== undefined && v !== null) tags[k.toLowerCase()] = String(v)
+  }
+  const pick = (...keys: string[]) => keys.map((k) => tags[k]).find((v) => v && v.trim()) || undefined
   return {
     duration: Number(data.format?.duration || 0),
-    bitRate: Number(data.format?.bit_rate || 0),
+    bitRate: Number(data.format?.bit_rate || audio.bit_rate || 0),
     formatName: String(data.format?.format_name || ''),
     codec: String(audio.codec_name || ''),
     sampleRate: Number(audio.sample_rate || 0),
+    bitsPerSample: Number(audio.bits_per_raw_sample || audio.bits_per_sample || 0) || 0,
+    channels: Number(audio.channels || 0) || 0,
+    tags: {
+      albumArtist: pick('album_artist', 'albumartist', 'album artist'),
+      date: pick('date', 'year', 'originaldate'),
+      track: pick('track', 'tracknumber', 'track_number'),
+      hasLyric: Boolean(pick('lyrics', 'lyric', 'syncedlyrics', 'unsyncedlyrics')),
+    },
   }
 }
 

@@ -130,6 +130,7 @@ export async function scanSubscription(id: number): Promise<{ queued: number; me
       type: 'subscription',
       subscriptionId: sub.id,
       name: sub.name,
+      provider: sub.provider,
       queued,
       skipped,
       tracks: newTracks,
@@ -173,6 +174,7 @@ async function tick() {
           type: 'subscriptionFailed',
           subscriptionId: sub.id,
           name: sub.name,
+          provider: sub.provider,
           error: message,
           scanAt: ts,
         })
