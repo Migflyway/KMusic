@@ -99,6 +99,8 @@ export interface AccountPublic {
   vip: number
   isDefault: boolean
   status: string
+  /** QQ 账号的登录通道：weixin = 微信扫码（Cookie 带 login_type=2），其余省略 */
+  loginType?: 'qq' | 'weixin'
   lastCheckAt: string | null
   createdAt: string
 }

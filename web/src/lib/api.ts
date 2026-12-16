@@ -70,6 +70,8 @@ export interface Account {
   vip: number
   isDefault: boolean
   status: string
+  /** QQ 账号的登录通道：weixin = 微信扫码，未返回时按 QQ 处理 */
+  loginType?: 'qq' | 'weixin'
   lastCheckAt: string | null
   createdAt: string
 }

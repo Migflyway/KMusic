@@ -37,6 +37,14 @@ const submitting = ref(false)
 const error = ref('')
 const checking = ref<number | null>(null)
 
+function providerLabel(account: { provider: string; loginType?: string }) {
+  if (account.provider === 'netease') return '网易云'
+  if (account.provider === 'qishui') return '汽水'
+  if (account.provider === 'apple') return 'Apple Music'
+  if (account.provider === 'qq' && account.loginType === 'weixin') return '微信'
+  return 'QQ'
+}
+
 const qr = ref<{ id: string; status: string; qr: string; message?: string } | null>(null)
 const qrLoading = ref(false)
 let timer: ReturnType<typeof setInterval> | null = null
@@ -164,7 +172,7 @@ async function makeDefault(id: number) {
 async function openRelogin(account: any) {
   provider.value = account.provider as 'qq' | 'netease' | 'qishui' | 'apple'
   mode.value = 'qr'
-  qqLoginType.value = 'qq'
+  qqLoginType.value = account.loginType === 'weixin' ? 'wx' : 'qq'
   qr.value = null
   cookie.value = ''
   error.value = ''
@@ -237,14 +245,14 @@ async function remove(id: number) {
               <button class="rounded p-1 text-zinc-500 transition hover:bg-white/5 hover:text-zinc-200" title="重命名" @click="rename(account)">
                 <Pencil :size="11" />
               </button>
-              <span class="rounded-md bg-white/[0.06] px-1.5 py-0.5 text-[10px] text-zinc-400">{{ account.provider === 'netease' ? '网易云' : account.provider === 'qishui' ? '汽水' : account.provider === 'apple' ? 'Apple Music' : 'QQ' }}</span>
+              <span class="rounded-md bg-white/[0.06] px-1.5 py-0.5 text-[10px] text-zinc-400">{{ providerLabel(account) }}</span>
               <span v-if="account.vip" class="inline-flex items-center gap-1 rounded-md bg-amber-400/10 px-1.5 py-0.5 text-[10px] font-semibold text-amber-300">
                 <Crown :size="10" /> VIP
               </span>
               <span v-if="account.isDefault" class="rounded-md bg-violet-400/15 px-1.5 py-0.5 text-[10px] font-semibold text-violet-200">统一下载</span>
               <span v-if="account.status !== 'ok'" class="rounded-md bg-rose-400/10 px-1.5 py-0.5 text-[10px] font-semibold text-rose-300">登录态失效</span>
             </div>
-            <p class="mt-1 text-xs text-zinc-500">{{ account.alias ? account.nickname + ' · ' : '' }}{{ account.provider === 'netease' ? '网易云' : account.provider === 'qishui' ? '汽水' : account.provider === 'apple' ? 'Apple Music' : 'QQ' }} {{ account.uid }}</p>
+            <p class="mt-1 text-xs text-zinc-500">{{ account.alias ? account.nickname + ' · ' : '' }}{{ providerLabel(account) }} {{ account.uid }}</p>
             <button class="mt-1 flex max-w-full items-center gap-1 text-[10px] text-zinc-600 transition hover:text-zinc-300" @click="setDirectory(account)">
               <Folder :size="10" class="shrink-0" />
               <span class="truncate">{{ account.libraryPath || '默认下载目录' }}</span>

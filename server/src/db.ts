@@ -1,6 +1,7 @@
 import { DatabaseSync } from 'node:sqlite'
 import path from 'node:path'
 import { config } from './config.js'
+import { decrypt } from './crypto.js'
 import type { AccountPublic, AccountRow, TaskRow } from './types.js'
 
 export const db = new DatabaseSync(path.join(config.dataDir, 'kmusic.db'))
@@ -138,6 +139,22 @@ export function setSetting(key: string, value: unknown) {
   ).run(key, JSON.stringify(value))
 }
 
+/** QQ 账号的登录通道：微信扫码写入的 Cookie 带 login_type=2，仅从 Cookie 派生，不落库、不外露 Cookie */
+function qqLoginType(row: AccountRow): AccountPublic['loginType'] {
+  if (row.provider !== 'qq') return undefined
+  try {
+    const cookie = decrypt(row.cookie_enc)
+    const loginType = cookie
+      .split(';')
+      .map((s) => s.trim())
+      .find((s) => s.startsWith('login_type='))
+      ?.slice('login_type='.length)
+    return loginType === '2' ? 'weixin' : 'qq'
+  } catch {
+    return undefined
+  }
+}
+
 export function toPublicAccount(row: AccountRow): AccountPublic {
   return {
     id: row.id,
@@ -150,6 +167,7 @@ export function toPublicAccount(row: AccountRow): AccountPublic {
     vip: row.vip,
     isDefault: row.is_default === 1,
     status: row.status,
+    loginType: qqLoginType(row),
     lastCheckAt: row.last_check_at,
     createdAt: row.created_at,
   }
