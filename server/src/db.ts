@@ -241,6 +241,23 @@ export function listTasks(limit = 50): TaskRow[] {
   return db.prepare('SELECT * FROM tasks ORDER BY id DESC LIMIT ?').all(limit) as unknown as TaskRow[]
 }
 
+const ACTIVE_STATUSES = ['queued', 'resolving', 'downloading', 'verifying', 'tagging']
+
+/** 所有进行中的任务（不受最近 N 条限制），用于启动时恢复队列 */
+export function listActiveTasks(): TaskRow[] {
+  return db
+    .prepare(`SELECT * FROM tasks WHERE status IN (${ACTIVE_STATUSES.map(() => '?').join(',')}) ORDER BY id DESC`)
+    .all(...ACTIVE_STATUSES) as unknown as TaskRow[]
+}
+
+/** 下载队列：进行中任务优先，其余按最新排序 */
+export function listTasksForQueue(limit = 50): TaskRow[] {
+  const placeholders = ACTIVE_STATUSES.map(() => '?').join(',')
+  return db
+    .prepare(`SELECT * FROM tasks ORDER BY CASE WHEN status IN (${placeholders}) THEN 0 ELSE 1 END, id DESC LIMIT ?`)
+    .all(...ACTIVE_STATUSES, limit) as unknown as TaskRow[]
+}
+
 export function updateTask(id: number, patch: Partial<TaskRow>) {
   const allowed: (keyof TaskRow)[] = [
     'track_id',

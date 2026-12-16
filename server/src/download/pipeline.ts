@@ -5,7 +5,7 @@ import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { Readable } from 'node:stream'
 import { config } from '../config.js'
-import { getAccount, getDefaultAccount, getTask, listTasks, updateTask } from '../db.js'
+import { getAccount, getDefaultAccount, getTask, listActiveTasks, updateTask } from '../db.js'
 import { decrypt } from '../crypto.js'
 import { getSettings } from '../settings.js'
 import { logEvent } from '../logger.js'
@@ -110,11 +110,9 @@ export function enqueueTask(id: number) {
 }
 
 export function resumePending() {
-  for (const row of listTasks(500)) {
-    if (['queued', 'resolving', 'downloading', 'verifying', 'tagging'].includes(row.status)) {
-      updateTask(row.id, { status: 'queued', progress: 0, error: null })
-      enqueueTask(row.id)
-    }
+  for (const row of listActiveTasks()) {
+    updateTask(row.id, { status: 'queued', progress: 0, error: null })
+    enqueueTask(row.id)
   }
 }
 

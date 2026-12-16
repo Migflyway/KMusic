@@ -1,6 +1,6 @@
 import type { FastifyInstance } from 'fastify'
 import { z } from 'zod'
-import { createTask, db, deleteTask, deleteTasksByStatus, getDefaultAccount, getTask, listTasks, updateTask } from '../db.js'
+import { createTask, db, deleteTask, deleteTasksByStatus, getDefaultAccount, getTask, listTasksForQueue, updateTask } from '../db.js'
 import { enqueueTask } from '../download/pipeline.js'
 import { getSettings } from '../settings.js'
 import { findBlocked } from '../download/filter.js'
@@ -36,7 +36,7 @@ export function registerTaskRoutes(app: FastifyInstance) {
   app.get('/api/tasks', async (req) => {
     const limit = Math.min(200, Math.max(1, Number((req.query as any).limit) || 50))
     const totalFailed = Number((db.prepare("SELECT COUNT(*) AS c FROM tasks WHERE status = 'failed'").get() as any)?.c || 0)
-    return { tasks: listTasks(limit), totalFailed }
+    return { tasks: listTasksForQueue(limit), totalFailed }
   })
 
   app.post('/api/tasks', async (req, reply) => {
