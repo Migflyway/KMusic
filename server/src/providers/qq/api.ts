@@ -310,6 +310,7 @@ export async function getUserPlaylists(uin: string, cookie?: string): Promise<Qq
 }
 
 export async function getProfile(cookie: string, uin: string) {
+  const digits = String(uin || '').replace(/\D/g, '')
   const url =
     'https://c.y.qq.com/rsc/fcgi-bin/fcg_get_profile_homepage.fcg' +
     `?cid=205360838&userid=${encodeURIComponent(uin)}&reqfrom=1&format=json`
@@ -319,12 +320,79 @@ export async function getProfile(cookie: string, uin: string) {
   const data: any = await res.json()
   if (Number(data?.code) === 1000) throw new HttpError('Cookie 已失效，请重新登录', 401)
   const d = data?.data || {}
+  const creator = d.creator || {}
   const rawSetCookie = (res.headers as any).getSetCookie?.() ?? []
   const setCookie: string[] = Array.isArray(rawSetCookie) ? rawSetCookie : []
+
+  // 新结构把昵称/头像放在 data.creator 下，旧字段继续兜底
+  let nickname = String(creator.nick || creator.nickname || d.hostname || d.nickname || '')
+  let avatar = String(creator.headpic || d.headpic || d.avatar || '')
+
+  // 资料接口不再返回数值型 VIP 字段，改查 VipLogin；旧字段保留兜底
+  const legacyVip = Number(d.vip?.vip_type || d.vip_type || 0)
+  let vip = 0
+  try {
+    const payload = {
+      comm: { uin: Number(digits) || 0, format: 'json', ct: 24, cv: 0 },
+      req_0: { module: 'VipLogin.VipLoginInter', method: 'vip_login_base', param: {} },
+    }
+    const headers: Record<string, string> = {
+      ...QQ_HEADERS,
+      'Content-Type': 'application/json',
+      Cookie: cookie,
+    }
+    const vipData = await fetchJson<any>(MUSICU, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(payload),
+    })
+    const vreq = vipData?.req_0 || vipData?.req || {}
+    const vdata = vreq?.data || {}
+    const identity = vdata.identity || {}
+    const vipNum = Number(identity.vip || 0)
+    const svipNum = Number(identity.svip || vdata.svip || vipData?.svip || 0)
+    const level = Number(identity.level || 0)
+    const overdate = String(identity.overdate || '').trim()
+    const overdateTs = overdate ? Date.parse(overdate.replace(/-/g, '/')) : NaN
+    const overdateActive = Number.isFinite(overdateTs) ? overdateTs > Date.now() : Boolean(overdate)
+    if (Number(vreq?.code ?? 0) === 0 && (vipNum > 0 || svipNum > 0 || overdateActive || (level > 0 && !overdate))) {
+      vip = 1
+    }
+  } catch {
+    /* VipLogin 失败时走旧字段兜底 */
+  }
+  if (!vip) vip = legacyVip
+
+  // 昵称/头像仍缺失时用登录用户信息兜底
+  if (!nickname || !avatar) {
+    try {
+      const payload = {
+        comm: { uin: Number(digits) || 0, format: 'json', ct: 24, cv: 0 },
+        req_0: { module: 'music.UserInfo.userInfoServer', method: 'GetLoginUserInfo', param: {} },
+      }
+      const headers: Record<string, string> = {
+        ...QQ_HEADERS,
+        'Content-Type': 'application/json',
+        Cookie: cookie,
+      }
+      const uData = await fetchJson<any>(MUSICU, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(payload),
+      })
+      const ureq = uData?.req_0 || uData?.req || {}
+      const info = ureq?.data?.info || {}
+      if (!nickname && info.nick) nickname = String(info.nick)
+      if (!avatar && info.logo) avatar = String(info.logo)
+    } catch {
+      /* 兜底失败则保留默认昵称 */
+    }
+  }
+
   return {
-    nickname: d.hostname || d.nickname || `QQ ${uin}`,
-    avatar: d.headpic || d.avatar || '',
-    vip: Number(d.vip?.vip_type || d.vip_type || 0),
+    nickname: nickname || `QQ ${uin}`,
+    avatar,
+    vip,
     setCookie,
     raw: d,
   }
