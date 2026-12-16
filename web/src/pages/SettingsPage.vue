@@ -33,6 +33,7 @@ const form = reactive<Settings>({
   blockWords: [],
   hideBlocked: false,
   fallback: true,
+  appleFallback: false,
   writeNfo: true,
   writeLrc: true,
   embedCover: true,
@@ -241,6 +242,7 @@ onMounted(async () => {
             <div class="mt-3 grid gap-2">
               <Toggle v-model="form.appleDualDownload" label="无损 + 全景声双下" desc="同一首同时有 ALAC 与 Atmos 时两版都下，分别落各自目录" />
               <Toggle v-model="form.appleConvertFlac" label="无损转 FLAC 文件" desc="ALAC 装在同 .m4a 容器里的无损；开启后无损那版再转成 .flac（全景声不转）" />
+              <Toggle v-model="form.appleFallback" label="版权歌回退到 Apple Music" desc="QQ/网易云/汽水无可用音源时，按歌名+艺人+时长严格匹配 Apple Music 无损并转 FLAC" />
               <div class="grid gap-2 sm:grid-cols-2">
                 <Toggle v-model="form.appleEmbedLyric" label="内嵌歌词" />
                 <Toggle v-model="form.appleSaveLrc" label="另存 .lrc 文件" />

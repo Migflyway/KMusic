@@ -16,6 +16,8 @@ import { scrapeMeta } from './scrape.js'
 import { renderTemplate, resolveInside } from './naming.js'
 import { HttpError, UA, sleep } from '../util/http.js'
 import { runAppleEngine } from '../providers/apple/engine.js'
+import { searchSongs as searchAppleSongs } from '../providers/apple/api.js'
+import { coreTitle, matchAppleTrack } from '../providers/apple/match.js'
 import type { Quality, Track, TaskRow } from '../types.js'
 
 const queue: number[] = []
@@ -328,6 +330,107 @@ async function processAppleTask(task: TaskRow): Promise<void> {
   await fs.promises.rm(root, { recursive: true, force: true }).catch(() => {})
 }
 
+
+/** 主平台无可用音源时，按严格匹配回退 Apple Music：只下 ALAC，转 FLAC 后交给后续统一打标签/入库。 */
+async function tryAppleFallback(
+  task: TaskRow,
+  track: Track,
+  workDir: string,
+  cancelled: () => boolean,
+): Promise<
+  | { ok: true; rawFile: string; ext: string; quality: Quality; matched: Track }
+  | { ok: false; reason: string }
+> {
+  const settings = getSettings()
+  if (!settings.appleFallback) return { ok: false, reason: '未开启 Apple Music 回退' }
+  if (task.provider === 'apple') return { ok: false, reason: '本身即 Apple Music 任务' }
+
+  const artist = track.artists[0] || ''
+  const terms = [...new Set([`${track.title} ${artist}`.trim(), `${coreTitle(track.title)} ${artist}`.trim()])].filter(Boolean)
+  let matched: Track | undefined
+  let bestDiff = Infinity
+  for (const term of terms) {
+    if (cancelled()) return { ok: false, reason: '已取消' }
+    const candidates = await searchAppleSongs(term, 1).catch(() => [])
+    const found = matchAppleTrack({ title: track.title, artists: track.artists, durationMs: task.duration_ms }, candidates)
+    if (found && found.durationDiffMs < bestDiff) {
+      matched = found.track
+      bestDiff = found.durationDiffMs
+    }
+    if (matched) break
+  }
+  if (!matched) {
+    logEvent('warn', '回退', `${task.title}${task.artists ? ' - ' + task.artists : ''}`, 'Apple Music 未找到严格匹配（歌名/艺人/时长）的曲目，保持失败')
+    return { ok: false, reason: 'Apple Music 未找到严格匹配的曲目' }
+  }
+  if (!matched.sourceUrl) return { ok: false, reason: 'Apple Music 匹配曲目缺少下载链接' }
+
+  logEvent(
+    'info',
+    '回退',
+    `${task.title}${task.artists ? ' - ' + task.artists : ''}`,
+    `匹配到 Apple Music「${matched.title} - ${matched.artists.join(' / ')}」（时长差 ${Math.round(bestDiff / 1000)}s），开始下载 FLAC`,
+  )
+
+  updateTask(task.id, { status: 'downloading', progress: 12, error: null })
+  const fbRoot = path.join(workDir, 'apple-fallback')
+  await fs.promises.rm(fbRoot, { recursive: true, force: true })
+  await fs.promises.mkdir(fbRoot, { recursive: true })
+  const result = await runAppleEngine({
+    url: matched.sourceUrl,
+    codec: 'alac',
+    wrapperUrl: settings.appleWrapperUrl,
+    settings: {
+      ...settings,
+      appleAlacDir: path.join(fbRoot, 'alac'),
+      appleAtmosDir: path.join(fbRoot, 'atmos'),
+      appleAacDir: path.join(fbRoot, 'aac'),
+      appleConvertFlac: false,
+    },
+    workDir: path.join(fbRoot, 'work'),
+    isCancelled: cancelled,
+    onProgress: (pct) => {
+      updateTask(task.id, { progress: Math.max(12, Math.min(78, 12 + Math.round((pct / 100) * 66))) })
+    },
+  })
+  if (cancelled()) return { ok: false, reason: '已取消' }
+  const produced = result.tracks.map((t) => t.path).filter((f) => f && fs.existsSync(f))
+  if (!produced.length) {
+    const tail = String(result.error || '').split('\n').map((l) => l.trim()).filter(Boolean).slice(-4).join(' ')
+    return { ok: false, reason: `Apple 下载未产出文件${tail ? `：${tail.slice(0, 200)}` : ''}` }
+  }
+
+  updateTask(task.id, { status: 'verifying', progress: 80 })
+  let rawFile = produced[0]
+  try {
+    if (/\.m4a$/i.test(rawFile)) rawFile = await convertToFlac(rawFile)
+  } catch (err) {
+    return { ok: false, reason: `ALAC 转 FLAC 失败：${err instanceof Error ? err.message : String(err)}` }
+  }
+  let info
+  try {
+    info = await probe(rawFile)
+  } catch (err) {
+    return { ok: false, reason: `回退音频校验失败：${err instanceof Error ? err.message : String(err)}` }
+  }
+  if (info.codec !== 'flac') return { ok: false, reason: `音质不符：期望 FLAC，实际 ${info.codec}` }
+  if (info.duration <= 1) return { ok: false, reason: '回退音频无效' }
+  if (task.duration_ms > 30_000 && info.duration < (task.duration_ms / 1000) * 0.6) {
+    return { ok: false, reason: `回退音频疑似试听片段（${Math.round(info.duration)}s / 预期 ${Math.round(task.duration_ms / 1000)}s）` }
+  }
+
+  // 主平台元数据缺失时用 Apple 匹配结果补齐封面/专辑，已有则保留原平台信息
+  if (!track.cover && matched.cover) track.cover = matched.cover
+  if (!track.album && matched.album) track.album = matched.album
+  logEvent(
+    'info',
+    '回退',
+    `${task.title}${task.artists ? ' - ' + task.artists : ''}`,
+    `Apple Music 回退下载成功，已转为 FLAC（${Math.round(info.duration)}s）`,
+  )
+  return { ok: true, rawFile, ext: 'flac', quality: 'flac', matched }
+}
+
 async function processTask(task: TaskRow) {
   const settings = getSettings()
   const provider = getProvider(task.provider)
@@ -482,6 +585,24 @@ async function processTask(task: TaskRow) {
     }
   }
 
+  // 版权歌/无可用音源：若开启开关，严格匹配 Apple Music 回退下载
+  let fallbackNote = ''
+  if (!resolved && settings.appleFallback && task.provider !== 'apple') {
+    if (cancelled()) return
+    const fb = await tryAppleFallback(task, track, workDir, cancelled).catch((err) => ({
+      ok: false as const,
+      reason: `Apple Music 回退异常：${err instanceof Error ? err.message : String(err)}`,
+    }))
+    if (fb.ok) {
+      rawFile = fb.rawFile
+      resolved = { url: fb.matched.sourceUrl || fb.matched.id, ext: fb.ext, quality: fb.quality }
+      sawAudio = true
+    } else {
+      fallbackNote = fb.reason
+      logEvent('warn', '回退', `${task.title}${task.artists ? ' - ' + task.artists : ''}`, `Apple Music 回退未成功：${fallbackNote}`)
+    }
+  }
+
   if (!resolved) {
     if (!sawUrl && lastError) throw lastError
     if (sawUrl) {
@@ -491,9 +612,10 @@ async function processTask(task: TaskRow) {
     const reason = provider.unavailableReason
       ? await provider.unavailableReason(track, account).catch(() => null)
       : null
-    if (reason) throw new Error(`${reason}；已尝试 ${tried}`)
+    const fbSuffix = fallbackNote ? `；Apple Music 回退失败：${fallbackNote}` : ''
+    if (reason) throw new Error(`${reason}；已尝试 ${tried}${fbSuffix}`)
     throw new Error(
-      `该歌曲在${provider.name}各音质均无可用地址，可能无版权/已下架/需单独购买，或账号没有对应音质权限；已尝试 ${tried}`,
+      `该歌曲在${provider.name}各音质均无可用地址，可能无版权/已下架/需单独购买，或账号没有对应音质权限；已尝试 ${tried}${fbSuffix}`,
     )
   }
 

@@ -10,6 +10,7 @@ export interface Settings {
   blockWords: string[]
   hideBlocked: boolean
   fallback: boolean
+  appleFallback: boolean
   writeNfo: boolean
   writeLrc: boolean
   embedCover: boolean
@@ -40,6 +41,7 @@ export const DEFAULT_SETTINGS: Settings = {
   blockWords: ['伴奏', '消音', 'KTV', '铃声', '试听片段'],
   hideBlocked: false,
   fallback: true,
+  appleFallback: false,
   writeNfo: true,
   writeLrc: true,
   embedCover: true,

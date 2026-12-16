@@ -11,6 +11,7 @@ const settingsSchema = z.object({
   blockWords: z.array(z.string().max(30)).max(100).optional(),
   hideBlocked: z.boolean().optional(),
   fallback: z.boolean().optional(),
+  appleFallback: z.boolean().optional(),
   writeNfo: z.boolean().optional(),
   writeLrc: z.boolean().optional(),
   embedCover: z.boolean().optional(),
