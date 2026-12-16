@@ -118,6 +118,21 @@ export async function getVkey(
   return null
 }
 
+/** 最近一次拿不到 purl 时上游返回的 result / msg，用于失败原因兜底说明 */
+interface VkeyFailure {
+  result: number
+  msg: string
+}
+const vkeyFailures = new Map<string, VkeyFailure>()
+
+function rememberVkeyFailure(mid: string, failure: VkeyFailure) {
+  if (!vkeyFailures.has(mid) && vkeyFailures.size >= 200) {
+    const oldest = vkeyFailures.keys().next().value
+    if (oldest) vkeyFailures.delete(oldest)
+  }
+  vkeyFailures.set(mid, failure)
+}
+
 async function requestVkey(
   mid: string,
   fileMid: string,
@@ -148,11 +163,46 @@ async function requestVkey(
   const data = await fetchJson<any>(url, { headers })
 
   const req = data?.req_0
-  const purl: string = req?.data?.midurlinfo?.[0]?.purl || ''
-  if (!purl) return null
+  const info = req?.data?.midurlinfo?.[0]
+  const purl: string = info?.purl || ''
+  if (!purl) {
+    const rawMsg = String(req?.data?.msg || info?.msg || '')
+    rememberVkeyFailure(mid, {
+      result: Number(info?.result ?? req?.code ?? 0) || 0,
+      msg: rawMsg.split(';').pop()?.trim() || '',
+    })
+    return null
+  }
+  vkeyFailures.delete(mid)
   const sip: string[] = req?.data?.sip || []
   const base = sip[0] || 'https://dl.stream.qqmusic.qq.com/'
   return { url: base + purl, quality, ext: quality === 'flac' ? 'flac' : 'mp3' }
+}
+
+/**
+ * 所有音质都拿不到下载地址时，根据歌曲详情的 pay / action / file 字段区分具体原因。
+ * 仅作为错误提示，不参与下载决策；接口异常由调用方兜底为通用文案，无法归类时返回带上游 result/msg 的说明。
+ */
+export async function getUnavailableReason(mid: string): Promise<string | null> {
+  const url =
+    'https://c.y.qq.com/v8/fcg-bin/fcg_play_single_song.fcg' +
+    `?songmid=${encodeURIComponent(mid)}&format=json&platform=yqq&needNewCode=1`
+  const data = await fetchJson<any>(url, { headers: QQ_HEADERS })
+  const song = data?.data?.[0]
+  if (!song) return '该歌曲在 QQ 音乐已下架或无音频（歌曲详情为空）'
+  const file = song.file || {}
+  const hasAudio = ['size_hires', 'size_flac', 'size_320mp3', 'size_128mp3'].some((k) => Number(file[k]) > 0)
+  if (!hasAudio) return '该歌曲在 QQ 音乐已下架或无音频（各音质文件大小均为 0）'
+  const pay = song.pay || {}
+  const action = song.action || {}
+  if (Number(pay.pay_play) === 1) return '该歌曲需 QQ 音乐 VIP（VIP 专属），当前账号无法获取下载地址'
+  if (Number(pay.price_track || 0) > 0) return '该歌曲需在 QQ 音乐单独购买（付费单曲/数字专辑），当前账号未购买'
+  if (Number(action.msgdown) > 0 || [1, 3].includes(Number(action.msgid))) {
+    return '该歌曲在 QQ 音乐受版权/账号下载权限限制，当前账号无法获取下载地址'
+  }
+  const failure = vkeyFailures.get(mid)
+  const upstream = failure ? `（上游 result=${failure.result}${failure.msg ? `，msg=${failure.msg}` : ''}）` : ''
+  return `该歌曲在 QQ 音乐未返回可用下载地址，详情未标明 VIP/付费/下架原因${upstream}`
 }
 
 export async function getLyric(mid: string): Promise<string | null> {
