@@ -44,7 +44,7 @@ class DbSessionStore {
       String(session.userId || session.user?.id || ''),
       {
         nickname: session.user?.nickname || `汽水 ${session.userId || ''}`,
-        avatar: '',
+        avatar: avatarUrl(session.user?.avatar),
         vip: session.user?.isVip ? 1 : 0,
       },
       payload,
@@ -69,6 +69,23 @@ function api() {
     apiInstance = qs.createQishuiApi({ deviceId: sessions.deviceId, sessions })
   }
   return apiInstance
+}
+
+/** 汽水 / 抖音的用户头像是图片对象 { urls: [带签名的完整地址], uri, ... }，也可能是普通字符串 */
+export function avatarUrl(avatar: any): string {
+  if (!avatar) return ''
+  if (typeof avatar === 'string') return avatar
+  if (Array.isArray(avatar)) return avatarUrl(avatar[0])
+  const list = Array.isArray(avatar.urls)
+    ? avatar.urls
+    : Array.isArray(avatar.url_list)
+      ? avatar.url_list
+      : []
+  const url = list.find((item: any) => typeof item === 'string' && item)
+  if (url) return String(url)
+  if (typeof avatar.url === 'string' && avatar.url) return avatar.url
+  if (typeof avatar.uri === 'string' && avatar.uri) return coverUrl(avatar, 720)
+  return ''
 }
 
 function coverUrl(cover: any, size = 800): string {
@@ -382,7 +399,8 @@ export function currentUser() {
   if (!row) return null
   try {
     const parsed = JSON.parse(decrypt(row.cookie_enc))
-    return parsed.session?.user || null
+    const user = parsed.session?.user
+    return user ? { ...user, avatar: avatarUrl(user.avatar) } : null
   } catch {
     return null
   }

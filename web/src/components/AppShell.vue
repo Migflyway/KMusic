@@ -17,6 +17,7 @@ import {
 } from 'lucide-vue-next'
 import { useAuthStore } from '@/stores/auth'
 import { useAppStore } from '@/stores/app'
+import { accountAvatar, handleAvatarError } from '@/lib/accountAvatar'
 import Toaster from './Toaster.vue'
 import DialogHost from './DialogHost.vue'
 import GlobalLoadingBar from './GlobalLoadingBar.vue'
@@ -44,6 +45,7 @@ const mobileNav = nav.slice(0, 5)
 
 const active = computed(() => String(route.name || ''))
 const account = computed(() => app.defaultAccount)
+const accountAvatarUrl = computed(() => accountAvatar(account.value))
 const activeTasks = computed(() => app.stats?.active || 0)
 const titleMap: Record<string, string> = {
   dashboard: '首页',
@@ -136,7 +138,7 @@ onMounted(() => {
         <span v-if="activeTasks" class="absolute -right-1 -top-1 grid h-4 min-w-4 place-items-center rounded-full bg-violet-500 px-1 text-[9px] font-bold text-white">{{ activeTasks }}</span>
       </RouterLink>
       <RouterLink to="/accounts" class="flex items-center gap-2 rounded-xl border border-white/10 bg-white/[0.03] px-2 py-1.5 transition hover:border-white/20">
-        <img v-if="account?.avatar" :src="account.avatar" class="h-6 w-6 rounded-full object-cover ring-1 ring-white/15" alt="" />
+        <img v-if="accountAvatarUrl" :src="accountAvatarUrl" class="h-6 w-6 rounded-full object-cover ring-1 ring-white/15" alt="" @error="handleAvatarError(account, $event)" />
         <div v-else class="grid h-6 w-6 place-items-center rounded-full bg-zinc-800 text-zinc-400"><Users :size="13" /></div>
         <span class="max-w-24 truncate text-[11px] text-zinc-300">{{ account?.alias || account?.nickname || '未绑定' }}</span>
       </RouterLink>
@@ -158,7 +160,7 @@ onMounted(() => {
           <Terminal :size="15" />
         </button>
         <RouterLink to="/accounts" class="grid h-8 w-8 place-items-center rounded-full border border-white/10 bg-white/5">
-          <img v-if="account?.avatar" :src="account.avatar" class="h-8 w-8 rounded-full object-cover" alt="" />
+          <img v-if="accountAvatarUrl" :src="accountAvatarUrl" class="h-8 w-8 rounded-full object-cover" alt="" @error="handleAvatarError(account, $event)" />
           <Users v-else :size="15" class="text-zinc-400" />
         </RouterLink>
       </div>

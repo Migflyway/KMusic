@@ -87,7 +87,7 @@ export function registerAccountRoutes(app: FastifyInstance) {
           id: key,
           status: 'ok',
           nickname: user?.nickname || '汽水账号',
-          avatar: '',
+          avatar: user?.avatar || '',
           vip: user?.isVip ? 1 : 0,
           accountId: row?.id,
         }

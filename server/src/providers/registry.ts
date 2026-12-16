@@ -128,7 +128,7 @@ export const qishuiProvider: Provider = {
   },
   async profile() {
     const user = await qs.getProfile()
-    return { nickname: user.nickname || '汽水账号', avatar: '', vip: user.isVip ? 1 : 0 }
+    return { nickname: user.nickname || '汽水账号', avatar: user.avatar || '', vip: user.isVip ? 1 : 0 }
   },
 }
 

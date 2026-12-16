@@ -23,6 +23,7 @@ import { useAppStore } from '@/stores/app'
 import { useToast } from '@/stores/toast'
 import { useDialogStore } from '@/stores/dialog'
 import { timeAgo } from '@/lib/format'
+import { accountAvatar, handleAvatarError } from '@/lib/accountAvatar'
 
 const app = useAppStore()
 const toast = useToast()
@@ -234,7 +235,7 @@ async function remove(id: number) {
         :style="{ animationDelay: `${index * 50}ms` }"
       >
         <div class="flex items-start gap-4">
-          <img v-if="account.avatar" :src="account.avatar" class="h-14 w-14 rounded-2xl object-cover ring-1 ring-white/10" alt="" />
+          <img v-if="accountAvatar(account)" :src="accountAvatar(account)" class="h-14 w-14 rounded-2xl object-cover ring-1 ring-white/10" alt="" @error="handleAvatarError(account, $event)" />
           <div v-else class="grid h-14 w-14 place-items-center rounded-2xl bg-gradient-to-br from-zinc-700 to-zinc-800 text-zinc-400">
             <Users :size="20" />
           </div>

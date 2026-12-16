@@ -155,6 +155,12 @@ function qqLoginType(row: AccountRow): AccountPublic['loginType'] {
   }
 }
 
+/** 上游不提供用户头像的平台（Apple wrapper 占位账号等）使用本地静态默认头像 */
+const DEFAULT_AVATARS: Record<string, string> = {
+  apple: '/avatars/apple.svg',
+  qishui: '/avatars/qishui.svg',
+}
+
 export function toPublicAccount(row: AccountRow): AccountPublic {
   return {
     id: row.id,
@@ -163,7 +169,7 @@ export function toPublicAccount(row: AccountRow): AccountPublic {
     nickname: row.nickname,
     alias: row.alias || '',
     libraryPath: row.library_path || '',
-    avatar: row.avatar,
+    avatar: row.avatar || DEFAULT_AVATARS[row.provider] || '',
     vip: row.vip,
     isDefault: row.is_default === 1,
     status: row.status,
