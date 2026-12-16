@@ -294,27 +294,28 @@ function norm(value: string) {
 
 function changesParts(parts: string[], changed: boolean, providerId: string): string {
   if (!changed) return '无需补充（已完整）'
-  const via = providerId === 'apple' ? 'Apple' : providerId === 'netease' ? '网易云' : 'QQ'
+  const via = providerId === 'apple' ? 'Apple' : providerId === 'netease' ? '网易云' : providerId === 'qishui' ? '汽水' : 'QQ'
   return `已补充 ${parts.length ? parts.join(' / ') : '内容'}（匹配来源 ${via}）`
 }
 
 async function findTrack(title: string, artist: string) {
   const query = `${title} ${artist}`.trim()
-  for (const providerId of ['qq', 'netease', 'apple']) {
+  for (const providerId of ['qq', 'netease', 'qishui', 'apple']) {
     try {
       const tracks = await getProvider(providerId).search(query, 1)
       // 必须标题对得上才采纳，避免搜不准时补错封面/标签
       const sameTitle = tracks.filter((track) => norm(track.title) === norm(title))
-      const match =
-        sameTitle.find(
-          (track) =>
-            !artist ||
+      if (!sameTitle.length) continue
+      const wanted = artist.split(/\s*\/\s*/).map(norm).filter(Boolean)
+      // 已知歌手时必须歌手也对得上，不能只凭同名就采纳（避免补成别人的封面/专辑）
+      const match = wanted.length
+        ? sameTitle.find((track) =>
             track.artists.some((a) => {
               const na = norm(a)
-              const ni = norm(artist)
-              return na === ni || na.includes(ni) || ni.includes(na)
+              return Boolean(na) && wanted.some((ni) => na === ni || na.includes(ni) || ni.includes(na))
             }),
-        ) || sameTitle[0]
+          )
+        : sameTitle[0]
       if (match) return { providerId, track: match }
     } catch {
       /* try next provider */

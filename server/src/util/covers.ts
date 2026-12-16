@@ -5,7 +5,9 @@ export function resizeCover(url: string, size: number): string {
     const base = url.split('?')[0]
     return `${base}?param=${size}y${size}`
   }
-  return url.replace(/T00[12]R\d+x\d+M000/, (m) => m.replace(/R\d+x\d+/, `R${size}x${size}`))
+  url = url.replace(/T00[12]R\d+x\d+M000/, (m) => m.replace(/R\d+x\d+/, `R${size}x${size}`))
+  // 汽水/抖音图：~tplv-xxx-resize:800:800.jpeg
+  return url.replace(/(~tplv-[^/]+?-resize:)\d+:\d+/, (_, p) => `${p}${size}:${size}`)
 }
 
 export function withCoverSize<T extends { cover?: string }>(items: T[], size: number): T[] {

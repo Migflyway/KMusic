@@ -71,12 +71,24 @@ function api() {
   return apiInstance
 }
 
-function coverUrl(cover: any): string {
+function coverUrl(cover: any, size = 800): string {
   if (!cover) return ''
   if (typeof cover === 'string') return cover
-  // 抖音图片需要签名模板，当前接口未给可用模板，先留空由前端兜底
-  if (Array.isArray(cover.url_list) && cover.url_list.length) return cover.url_list[0]
-  return ''
+  // 汽水/抖音图片是 { urls: [CDN 根地址], uri, template_prefix }，需拼成
+  // {base}/{uri}~tplv-xxx-resize:800:800.jpeg 才能访问（兼容旧字段 url_list）
+  const urlList = Array.isArray(cover.urls)
+    ? cover.urls
+    : Array.isArray(cover.url_list)
+      ? cover.url_list
+      : []
+  const base = urlList.length ? String(urlList[0]) : ''
+  const uri = cover.uri ? String(cover.uri) : ''
+  if (base && uri) {
+    const prefix = cover.template_prefix ? String(cover.template_prefix) : ''
+    const suffix = prefix ? `~${prefix}-resize:${size}:${size}.jpeg` : '~noop.image'
+    return `${base.replace(/\/$/, '')}/${uri.replace(/^\//, '')}${suffix}`
+  }
+  return base
 }
 
 function mapTrack(item: any): Track {
@@ -95,7 +107,7 @@ function mapTrack(item: any): Track {
     album: album.name || '',
     albumId: String(album.id || ''),
     durationMs: Number(base.duration_ms || 0),
-    cover: coverUrl(display.cover_url),
+    cover: coverUrl(display.cover_url || rel.album_link?.cover_url || base.cover_url),
     trackNo: 0,
     year: album.release_date ? String(new Date(Number(album.release_date) * 1000).getFullYear()) : undefined,
     qualities: ['128'],
@@ -149,7 +161,7 @@ export async function getArtistDetail(id: string): Promise<ArtistDetail> {
   return {
     id,
     name: detail?.name || detail?.simple_display_name || '',
-    avatar: coverUrl(detail?.avatar || detail?.url_avatar),
+    avatar: coverUrl(detail?.avatar || detail?.url_avatar, 300),
     songCount: Number(songsData?.total || 0),
     albumCount: 0,
     brief: detail?.description || '',
