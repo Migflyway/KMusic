@@ -27,6 +27,7 @@ const saving = ref(false)
 const dirty = ref(false)
 const secretInput = ref('')
 const testingWecom = ref(false)
+const testingWecomSample = ref(false)
 let ready = false
 
 const wecomSecretSet = computed(() => Boolean(app.settings?.wecomSecretSet))
@@ -122,15 +123,16 @@ async function save() {
   }
 }
 
-async function testWecom() {
-  testingWecom.value = true
+async function testWecom(sample?: 'done') {
+  const flag = sample === 'done' ? testingWecomSample : testingWecom
+  flag.value = true
   try {
-    const res = await api<{ ok: boolean; error?: string; errcode?: number; errmsg?: string; warning?: string }>('/settings/wecom/test', {
+    const res = await api<{ ok: boolean; error?: string; errcode?: number; errmsg?: string; warning?: string; msgtype?: string }>('/settings/wecom/test', {
       method: 'POST',
-      body: JSON.stringify({}),
+      body: JSON.stringify(sample ? { sample } : {}),
     })
     if (res.ok) {
-      toast.success(res.warning || '测试消息已发送，请查看企业微信')
+      toast.success(res.warning || (sample === 'done' ? '带封面样张已发送，请查看企业微信' : '测试消息已发送，请查看企业微信'))
     } else {
       const detail = res.errcode !== undefined ? `（errcode ${res.errcode}${res.errmsg ? `：${res.errmsg}` : ''}）` : ''
       toast.error(`${res.error || '测试发送失败'}${detail}`)
@@ -138,7 +140,7 @@ async function testWecom() {
   } catch (err) {
     toast.error(err instanceof Error ? err.message : '测试发送失败')
   } finally {
-    testingWecom.value = false
+    flag.value = false
   }
 }
 
@@ -393,7 +395,7 @@ onMounted(async () => {
                 <input v-model="form.wecomApiBase" spellcheck="false" autocomplete="off" class="mt-1 w-full rounded-xl border border-white/10 bg-black/40 px-3 py-2 font-mono text-xs text-zinc-200 outline-none focus:border-violet-400/40" placeholder="https://qyapi.weixin.qq.com" />
               </label>
             </div>
-            <p class="mt-2 text-[10px] leading-relaxed text-zinc-600">消息优先以企业微信图文卡片（textcard）发送，不支持时自动回退纯文本；Secret 加密保存、接口不回显；接收人多个用逗号分隔，@all 表示应用可见范围内全部成员。对外地址用于消息里的跳转链接；API 地址留空使用官方地址，仅在自建反向代理时修改。</p>
+            <p class="mt-2 text-[10px] leading-relaxed text-zinc-600">下载完成等带公网封面的消息优先发送图文 news 卡片（带海报），其次 textcard，不支持时自动回退纯文本；Secret 加密保存、接口不回显；接收人多个用逗号分隔，@all 表示应用可见范围内全部成员。对外地址用于消息里的跳转链接；API 地址留空使用官方地址，仅在自建反向代理时修改。</p>
           </section>
 
           <section class="k-card rise p-5">
@@ -408,11 +410,19 @@ onMounted(async () => {
           <section class="k-card rise p-5">
             <h2 class="flex items-center gap-2 text-sm font-semibold"><Send :size="16" class="text-violet-300" /> 测试连接</h2>
             <p class="mt-1 text-xs text-zinc-500">使用已保存的配置发送一条测试消息，请先保存设置。</p>
-            <button :disabled="testingWecom" class="k-btn mt-3 border border-white/10 bg-white/[0.04] px-4 py-2 text-xs text-zinc-200 transition hover:border-violet-400/40" @click="testWecom">
-              <Loader2 v-if="testingWecom" :size="14" class="animate-spin" />
-              <Send v-else :size="14" />
-              发送测试消息
-            </button>
+            <div class="mt-3 flex flex-wrap gap-2">
+              <button :disabled="testingWecom" class="k-btn border border-white/10 bg-white/[0.04] px-4 py-2 text-xs text-zinc-200 transition hover:border-violet-400/40" @click="testWecom()">
+                <Loader2 v-if="testingWecom" :size="14" class="animate-spin" />
+                <Send v-else :size="14" />
+                发送测试消息
+              </button>
+              <button :disabled="testingWecomSample" class="k-btn border border-white/10 bg-white/[0.04] px-4 py-2 text-xs text-zinc-200 transition hover:border-violet-400/40" @click="testWecom('done')">
+                <Loader2 v-if="testingWecomSample" :size="14" class="animate-spin" />
+                <Music2 v-else :size="14" />
+                发送带封面样张
+              </button>
+            </div>
+            <p class="mt-2 text-[10px] leading-relaxed text-zinc-600">样张取最近一条已完成且带封面的任务，按「下载完成」通知发送（有公网封面时发图文 news 卡片）。</p>
           </section>
         </template>
       </div>

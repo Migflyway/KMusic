@@ -105,6 +105,7 @@ export function registerSettingsRoutes(app: FastifyInstance) {
 
   app.post('/api/settings/wecom/test', async (req) => {
     capturePublicBaseUrl(req.headers as Record<string, unknown>)
-    return sendWecomTest()
+    const sample = String((req.body as any)?.sample || '')
+    return sendWecomTest(sample)
   })
 }

@@ -61,6 +61,8 @@ export async function scanSubscription(id: number): Promise<{ queued: number; me
   const settings = getSettings()
   const provider = getProvider(sub.provider)
   const playlist = await provider.playlist(sub.target_id, { cookie, uin: account.uid })
+  const newTracks: string[] = []
+  let firstCover = ''
   const existing = new Set(
     (db.prepare('SELECT track_id FROM subscription_tracks WHERE subscription_id = ?').all(sub.id) as any[]).map(
       (r) => String(r.track_id),
@@ -112,6 +114,8 @@ export async function scanSubscription(id: number): Promise<{ queued: number; me
     })
     enqueueTask(task.id)
     markSeen.run(sub.id, track.id, track.title, task.id, 'queued', now())
+    newTracks.push(`${track.title}${track.artists.length ? ' - ' + track.artists.join(' / ') : ''}`)
+    if (!firstCover && track.cover) firstCover = track.cover
     queued += 1
   }
 
@@ -127,8 +131,11 @@ export async function scanSubscription(id: number): Promise<{ queued: number; me
       subscriptionId: sub.id,
       name: sub.name,
       queued,
+      skipped,
+      tracks: newTracks,
       message,
       scanAt: ts,
+      cover: firstCover || undefined,
     })
   }
   return { queued, message }

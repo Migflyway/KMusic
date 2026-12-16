@@ -1,6 +1,8 @@
 import crypto from 'node:crypto'
 import { logEvent } from '../logger.js'
+import { db } from '../db.js'
 import { getSettings, getWecomSecret, getRememberedBaseUrl, setRememberedBaseUrl } from '../settings.js'
+import type { TaskRow } from '../types.js'
 
 const DEFAULT_API_BASE = 'https://qyapi.weixin.qq.com'
 const REQUEST_TIMEOUT_MS = 10_000
@@ -10,10 +12,12 @@ const RATE_MAX = 20
 const MAX_TEXT_BYTES = 2048
 const MAX_CARD_TITLE_BYTES = 128
 const MAX_CARD_DESC_BYTES = 512
+const MAX_NEWS_DESC_BYTES = 512
 const MAX_CARD_URL_BYTES = 2048
+const IMAGE_PROBE_TIMEOUT_MS = 4500
 
 export type WecomResult =
-  | { ok: true; warning?: string }
+  | { ok: true; warning?: string; msgtype?: 'news' | 'textcard' | 'text' }
   | { ok: false; error: string; errcode?: number; errmsg?: string }
 
 export type NotifyEvent =
@@ -28,6 +32,8 @@ export type NotifyEvent =
       sizeBytes?: number
       durationMs?: number
       filePath?: string
+      /** 公网可访问的封面图 URL（平台 CDN），用于 news 卡片 */
+      cover?: string
     }
   | {
       type: 'failed'
@@ -36,6 +42,7 @@ export type NotifyEvent =
       artists?: string
       provider?: string
       error?: string
+      cover?: string
     }
   | {
       type: 'subscription'
@@ -46,6 +53,8 @@ export type NotifyEvent =
       tracks?: string[]
       message?: string
       scanAt: string
+      /** 新增曲目之一的封面图 URL（公网 CDN） */
+      cover?: string
     }
   | {
       type: 'subscriptionFailed'
@@ -409,12 +418,18 @@ function qualityLabel(quality?: string): string {
     .join(' + ')
 }
 
-/** 一条消息的统一结构：textcard（有链接时）+ 纯文本回退 */
+/** 一条消息的统一结构：news（有公网封面+链接时）→ textcard → 纯文本回退 */
 export interface FormattedMessage {
   /** textcard 标题（≤128 字节） */
   title: string
   /** textcard 描述 HTML 片段（≤512 字节）：<div class="normal"> / <div class="gray"> */
   description: string
+  /** news 图文标题（≤128 字节） */
+  newsTitle: string
+  /** news 图文描述（纯文本，≤512 字节） */
+  newsDescription: string
+  /** news 封面图 URL（公网可访问），空字符串表示不带图 */
+  picurl: string
   /** 跳转链接；没有对外地址时为空字符串 */
   url: string
   /** 纯文本回退内容（不用 markdown 符号） */
@@ -424,6 +439,48 @@ export interface FormattedMessage {
 interface CardLine {
   text: string
   gray?: boolean
+}
+
+/** 公网可访问的封面图地址：仅 http/https，排除本机/局域网地址与带凭据的 URL */
+export function normalizePicUrl(value: unknown): string {
+  const raw = String(value || '').trim()
+  if (!raw || raw.length > 1024) return ''
+  try {
+    const u = new URL(raw)
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return ''
+    if (u.username || u.password) return ''
+    const h = u.hostname.toLowerCase()
+    if (!h || h === 'localhost' || h.endsWith('.localhost') || h.endsWith('.local')) return ''
+    if (/^(127\.|10\.|192\.168\.|169\.254\.|0\.)/.test(h)) return ''
+    if (/^172\.(1[6-9]|2\d|3[01])\./.test(h)) return ''
+    if (h === '::1' || h === '[::1]' || h === '::' || h === '[::]') return ''
+    if (/^(fc|fd|fe80)/i.test(h) || h.startsWith('[fc') || h.startsWith('[fd') || h.startsWith('[fe80')) return ''
+    return raw
+  } catch {
+    return ''
+  }
+}
+
+/** 轻量探测封面图是否可访问且为图片（不跟随到非图片响应，超时 4.5s） */
+async function isImageReachable(url: string): Promise<boolean> {
+  try {
+    const res = await fetch(url, {
+      method: 'GET',
+      headers: { Range: 'bytes=0-1023' },
+      redirect: 'follow',
+      signal: AbortSignal.timeout(IMAGE_PROBE_TIMEOUT_MS),
+    })
+    const type = String(res.headers.get('content-type') || '').toLowerCase()
+    const ok = res.ok && type.startsWith('image/')
+    try {
+      await res.body?.cancel()
+    } catch {
+      /* ignore */
+    }
+    return ok
+  } catch {
+    return false
+  }
 }
 
 /** 按企业微信 textcard 限制拼 HTML 描述（仅 normal / gray 两种受支持样式），超长按字节截断 */
@@ -461,19 +518,25 @@ function buildMessage(
   lines: CardLine[],
   url: string,
   textBody: string[],
+  news?: { title?: string; lines?: string[]; picurl?: string },
 ): FormattedMessage {
   const cleanUrl = url && Buffer.byteLength(url, 'utf8') <= MAX_CARD_URL_BYTES ? url : ''
   const plainLines = textBody.map((l) => l.trim()).filter(Boolean)
   if (cleanUrl) plainLines.push(`在 KMusic 中查看：${cleanUrl}`)
+  const newsLines = (news?.lines || lines.map((l) => l.text)).map((l) => l.trim()).filter(Boolean)
+  const newsDescRaw = newsLines.join('\n')
   return {
     title: cardTitle(title),
     description: buildCardDescription(lines),
+    newsTitle: cardTitle(news?.title || title),
+    newsDescription: clipBytes(newsDescRaw, MAX_NEWS_DESC_BYTES),
+    picurl: cleanUrl ? normalizePicUrl(news?.picurl) : '',
     url: cleanUrl,
     text: clipBytes(plainLines.join('\n'), MAX_TEXT_BYTES),
   }
 }
 
-/** 生成事件消息（textcard 字段 + 纯文本回退） */
+/** 生成事件消息（news + textcard 字段 + 纯文本回退） */
 export function formatEvent(ev: NotifyEvent, site = ''): FormattedMessage {
   const base = normalizeOrigin(site)
   const person = (title?: string, artists?: string) => {
@@ -492,34 +555,54 @@ export function formatEvent(ev: NotifyEvent, site = ''): FormattedMessage {
         .filter(Boolean)
         .join(' · ')
       const album = plainText(ev.album, 40)
+      const name = person(ev.title, ev.artists)
       const lines: CardLine[] = [
-        { text: person(ev.title, ev.artists) },
+        { text: name },
         ...(album ? [{ text: `专辑：${album}`, gray: true }] : []),
         ...(spec ? [{ text: `规格：${spec}`, gray: true }] : []),
       ]
       const text = [
         '🎵 KMusic 下载完成',
-        person(ev.title, ev.artists),
+        name,
         ...(album ? [`专辑：${album}`] : []),
         ...(spec ? [`规格：${spec}`] : []),
       ]
-      return buildMessage(`🎵 下载完成 · ${person(ev.title, ev.artists)}`, lines, base ? `${base}/tasks?task=${ev.taskId}` : '', text)
+      const newsLines = [
+        '已下载完成',
+        ...(album ? [`专辑：${album}`] : []),
+        ...(spec ? [spec] : []),
+      ]
+      return buildMessage(
+        `🎵 下载完成 · ${name}`,
+        lines,
+        base ? `${base}/tasks?task=${ev.taskId}` : '',
+        text,
+        { title: name || '🎵 下载完成', lines: newsLines, picurl: ev.cover },
+      )
     }
     case 'failed': {
+      const name = person(ev.title, ev.artists)
       const source = providerLabel(ev.provider)
       const reason = plainText(ev.error || '未知错误', 260)
       const lines: CardLine[] = [
-        { text: person(ev.title, ev.artists) },
+        { text: name },
         ...(source ? [{ text: `来源：${source}`, gray: true }] : []),
         { text: `原因：${reason}`, gray: true },
       ]
       const text = [
         '⚠️ KMusic 下载失败',
-        person(ev.title, ev.artists),
+        name,
         ...(source ? [`来源：${source}`] : []),
         `原因：${reason}`,
       ]
-      return buildMessage(`⚠️ 下载失败 · ${person(ev.title, ev.artists)}`, lines, base ? `${base}/tasks?task=${ev.taskId}` : '', text)
+      const newsLines = [...(source ? [`来源：${source}`] : []), `原因：${reason}`]
+      return buildMessage(
+        `⚠️ 下载失败 · ${name}`,
+        lines,
+        base ? `${base}/tasks?task=${ev.taskId}` : '',
+        text,
+        { title: `⚠️ 下载失败 · ${name}`, lines: newsLines, picurl: ev.cover },
+      )
     }
     case 'subscription': {
       const name = plainText(ev.name, 60) || '订阅'
@@ -535,7 +618,13 @@ export function formatEvent(ev: NotifyEvent, site = ''): FormattedMessage {
       }
       const text = ['🔔 KMusic 订阅更新', name, summary, ...shown.map((t) => `· ${t}`)]
       if (ev.queued > shown.length) text.push(`… 等共 ${ev.queued} 首`)
-      return buildMessage(`🔔 订阅更新 · ${name}`, lines, base ? `${base}/playlists` : '', text)
+      return buildMessage(
+        `🔔 订阅更新 · ${name}`,
+        lines,
+        base ? `${base}/playlists` : '',
+        text,
+        { title: `🔔 订阅更新 · ${name}`, lines: lines.map((l) => l.text), picurl: ev.cover },
+      )
     }
     case 'subscriptionFailed': {
       const name = plainText(ev.name, 60) || '订阅'
@@ -572,6 +661,37 @@ function eventKey(ev: NotifyEvent): string {
 // ---------- 对外接口 ----------
 async function sendMessage(cfg: WecomConfig, msg: FormattedMessage): Promise<WecomResult> {
   let warning: string | undefined
+
+  // 1) 有链接 + 公网封面图：优先 news 图文卡片
+  if (msg.url && msg.picurl) {
+    if (await isImageReachable(msg.picurl)) {
+      try {
+        warning = await sendPayload(cfg, {
+          msgtype: 'news',
+          news: {
+            articles: [
+              {
+                title: msg.newsTitle,
+                description: msg.newsDescription,
+                url: msg.url,
+                picurl: msg.picurl,
+              },
+            ],
+          },
+        })
+        return warning ? { ok: true, warning, msgtype: 'news' } : { ok: true, msgtype: 'news' }
+      } catch (err) {
+        const we = toWecomError(err)
+        // 网络/超时直接失败；企微明确拒绝 news 时继续回退 textcard
+        if (!we.rejected) return { ok: false, error: we.message, errcode: we.errcode, errmsg: we.errmsg }
+        logEvent('warn', '推送', '企业微信 news 未被接受，回退 textcard', `错误码 ${we.errcode ?? 'unknown'}`)
+      }
+    } else {
+      logEvent('info', '推送', '封面图不可达，改用 textcard')
+    }
+  }
+
+  // 2) textcard 图文卡片
   if (msg.url) {
     try {
       warning = await sendPayload(cfg, {
@@ -583,7 +703,7 @@ async function sendMessage(cfg: WecomConfig, msg: FormattedMessage): Promise<Wec
           btntxt: '查看详情',
         },
       })
-      return warning ? { ok: true, warning } : { ok: true }
+      return warning ? { ok: true, warning, msgtype: 'textcard' } : { ok: true, msgtype: 'textcard' }
     } catch (err) {
       const we = toWecomError(err)
       // 企微明确拒绝 textcard（不支持/参数被拒）时回退纯文本；网络/超时直接失败
@@ -591,19 +711,21 @@ async function sendMessage(cfg: WecomConfig, msg: FormattedMessage): Promise<Wec
       logEvent('warn', '推送', '企业微信 textcard 未被接受，回退纯文本', `错误码 ${we.errcode ?? 'unknown'}`)
     }
   }
+
+  // 3) 纯文本兜底
   try {
     warning = await sendPayload(cfg, {
       msgtype: 'text',
       text: { content: msg.text },
     })
-    return warning ? { ok: true, warning } : { ok: true }
+    return warning ? { ok: true, warning, msgtype: 'text' } : { ok: true, msgtype: 'text' }
   } catch (err) {
     const we = toWecomError(err)
     return { ok: false, error: we.message, errcode: we.errcode, errmsg: we.errmsg }
   }
 }
 
-/** 发送一条结构化通知（textcard 优先，失败回退纯文本）；任何失败只返回脱敏结果，不抛异常 */
+/** 发送一条结构化通知（news → textcard → 纯文本）；任何失败只返回脱敏结果，不抛异常 */
 export async function sendWecomMessage(msg: FormattedMessage): Promise<WecomResult> {
   try {
     const cfgResult = readConfig()
@@ -626,8 +748,46 @@ export async function sendWecomMessage(msg: FormattedMessage): Promise<WecomResu
   }
 }
 
-/** 发送测试消息（使用已保存的配置） */
-export async function sendWecomTest(): Promise<WecomResult> {
+/** 用最近一条已完成、带公网封面的任务生成「下载完成」样张（验证 news 封面卡片） */
+export async function sendWecomSampleDone(): Promise<WecomResult> {
+  let row: TaskRow | undefined
+  try {
+    row = db
+      .prepare("SELECT * FROM tasks WHERE status = 'done' AND cover LIKE 'http%' ORDER BY id DESC LIMIT 1")
+      .get() as TaskRow | undefined
+  } catch {
+    row = undefined
+  }
+  if (!row) return { ok: false, error: '暂无可用于样张的已完成任务（需要带封面）' }
+  const started = Date.parse(row.created_at)
+  const finished = Date.parse(row.updated_at)
+  const elapsed = Number.isFinite(started) && Number.isFinite(finished) && finished >= started ? finished - started : undefined
+  const msg = formatEvent(
+    {
+      type: 'done',
+      taskId: row.id,
+      title: row.title,
+      artists: row.artists || undefined,
+      album: row.album || undefined,
+      provider: row.provider,
+      quality: row.quality || undefined,
+      sizeBytes: row.received_bytes || row.total_bytes || undefined,
+      durationMs: elapsed,
+      cover: row.cover || undefined,
+    },
+    resolveSiteUrl(),
+  )
+  const result = await sendWecomMessage(msg)
+  if (result.ok) logEvent('info', '推送', '企业微信下载完成样张已发送')
+  return result
+}
+
+/**
+ * 发送测试消息（使用已保存的配置）。
+ * sample === 'done' 时改为发送最近一条已完成任务的「下载完成」样张（带封面 news）
+ */
+export async function sendWecomTest(sample?: string): Promise<WecomResult> {
+  if (sample === 'done') return sendWecomSampleDone()
   const result = await sendWecomMessage(formatTestMessage(resolveSiteUrl()))
   if (result.ok) logEvent('info', '推送', '企业微信测试消息已发送')
   return result
