@@ -9,6 +9,7 @@ import { getAccount, getDefaultAccount, getTask, listTasks, updateTask } from '.
 import { decrypt } from '../crypto.js'
 import { getSettings } from '../settings.js'
 import { logEvent } from '../logger.js'
+import { notifyEvent } from '../notify/wecom.js'
 import { getProvider } from '../providers/registry.js'
 import { probe, tagAndFinalize, writeAlbumNfo, writeLrc } from './tagger.js'
 import { fetchBestCover } from './cover.js'
@@ -66,11 +67,22 @@ async function pump() {
             failedTask ? `${failedTask.title}${failedTask.artists ? ' - ' + failedTask.artists : ''}` : `任务 #${id}`,
             `失败：${err instanceof Error ? err.message : String(err)}`,
           )
+          const message = err instanceof Error ? err.message : String(err)
           updateTask(id, {
             status: 'failed',
-            error: err instanceof Error ? err.message : String(err),
+            error: message,
             progress: 100,
           })
+          if (failedTask?.status !== 'canceled') {
+            notifyEvent({
+              type: 'failed',
+              taskId: id,
+              title: failedTask?.title || `任务 #${id}`,
+              artists: failedTask?.artists || undefined,
+              provider: failedTask?.provider,
+              error: message,
+            })
+          }
         })
         .finally(() => {
           running -= 1
@@ -326,6 +338,15 @@ async function processAppleTask(task: TaskRow): Promise<void> {
     received_bytes: bytes,
     total_bytes: bytes,
     error: okCount < codecs.length ? notes.join(' · ').slice(0, 500) : null,
+  })
+  notifyEvent({
+    type: 'done',
+    taskId: task.id,
+    title: task.title,
+    artists: task.artists || undefined,
+    provider: task.provider,
+    quality: codecs.join(' / '),
+    filePath,
   })
   await fs.promises.rm(root, { recursive: true, force: true }).catch(() => {})
 }
@@ -695,6 +716,15 @@ async function processTask(task: TaskRow) {
     received_bytes: size,
     total_bytes: size,
     error: null,
+  })
+  notifyEvent({
+    type: 'done',
+    taskId: task.id,
+    title: task.title,
+    artists: task.artists || undefined,
+    provider: task.provider,
+    quality: resolved.quality,
+    filePath: target,
   })
   await fs.promises.rm(workDir, { recursive: true, force: true })
 }

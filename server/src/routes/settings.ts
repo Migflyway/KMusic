@@ -1,7 +1,8 @@
 import fs from 'node:fs'
 import type { FastifyInstance } from 'fastify'
 import { z } from 'zod'
-import { DEFAULT_SETTINGS, getSettings, saveSettings } from '../settings.js'
+import { DEFAULT_SETTINGS, getPublicSettings, saveSettings, setWecomSecret } from '../settings.js'
+import { sendWecomTest } from '../notify/wecom.js'
 
 const settingsSchema = z.object({
   libraryPath: z.string().min(1).optional(),
@@ -31,17 +32,29 @@ const settingsSchema = z.object({
   appleEmbedLyric: z.boolean().optional(),
   appleSaveLrc: z.boolean().optional(),
   appleCoverSize: z.string().min(1).optional(),
+  wecomEnabled: z.boolean().optional(),
+  wecomCorpId: z.string().trim().max(64).optional(),
+  wecomAgentId: z
+    .union([z.string().max(20), z.number().int()])
+    .transform((v) => String(v).trim())
+    .refine((v) => /^\d*$/.test(v), 'AgentID 必须为数字')
+    .optional(),
+  wecomToUser: z.string().trim().max(500).optional(),
+  wecomCorpSecret: z.string().max(512).optional(),
+  wecomNotifyDone: z.boolean().optional(),
+  wecomNotifyFailed: z.boolean().optional(),
+  wecomNotifySubscription: z.boolean().optional(),
 })
 
 export function registerSettingsRoutes(app: FastifyInstance) {
-  app.get('/api/settings', async () => ({ settings: getSettings(), defaults: DEFAULT_SETTINGS }))
+  app.get('/api/settings', async () => ({ settings: getPublicSettings(), defaults: DEFAULT_SETTINGS }))
 
   app.put('/api/settings', async (req, reply) => {
     const parsed = settingsSchema.safeParse(req.body)
     if (!parsed.success) {
       return reply.code(400).send({ error: parsed.error.issues[0]?.message || '参数错误' })
     }
-    const patch = parsed.data
+    const { wecomCorpSecret, ...patch } = parsed.data
     if (patch.libraryPath) {
       try {
         fs.mkdirSync(patch.libraryPath, { recursive: true })
@@ -52,6 +65,10 @@ export function registerSettingsRoutes(app: FastifyInstance) {
     if (patch.template && !patch.template.includes('{title}')) {
       return reply.code(400).send({ error: '命名模板必须包含 {title}' })
     }
-    return { settings: saveSettings(patch) }
+    saveSettings(patch)
+    if (wecomCorpSecret?.trim()) setWecomSecret(wecomCorpSecret)
+    return { settings: getPublicSettings() }
   })
+
+  app.post('/api/settings/wecom/test', async () => sendWecomTest())
 }

@@ -2,12 +2,14 @@
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import {
   Ban,
+  Bell,
   FolderCog,
   FileText,
   AudioLines,
   Music2,
   Gauge,
   Save,
+  Send,
   Loader2,
   Wand2,
   UserCheck,
@@ -15,7 +17,7 @@ import {
 } from 'lucide-vue-next'
 import { useAppStore } from '@/stores/app'
 import { useToast } from '@/stores/toast'
-import type { Quality, Settings } from '@/lib/api'
+import { api, type Quality, type Settings } from '@/lib/api'
 import PageHeader from '@/components/PageHeader.vue'
 import Toggle from '@/components/Toggle.vue'
 
@@ -23,7 +25,11 @@ const app = useAppStore()
 const toast = useToast()
 const saving = ref(false)
 const dirty = ref(false)
+const secretInput = ref('')
+const testingWecom = ref(false)
 let ready = false
+
+const wecomSecretSet = computed(() => Boolean(app.settings?.wecomSecretSet))
 
 const form = reactive<Settings>({
   libraryPath: '',
@@ -53,15 +59,23 @@ const form = reactive<Settings>({
   appleEmbedLyric: true,
   appleSaveLrc: true,
   appleCoverSize: '3000x3000',
+  wecomEnabled: false,
+  wecomCorpId: '',
+  wecomAgentId: '',
+  wecomToUser: '',
+  wecomNotifyDone: true,
+  wecomNotifyFailed: true,
+  wecomNotifySubscription: true,
 })
 
-type TabId = 'storage' | 'quality' | 'apple' | 'meta' | 'filter'
+type TabId = 'storage' | 'quality' | 'apple' | 'meta' | 'filter' | 'notify'
 const tabs = [
   { id: 'storage' as TabId, label: '下载与存储', desc: '落盘位置、命名、取链账号', icon: FolderCog },
   { id: 'quality' as TabId, label: '音质与性能', desc: '默认音质、降级兜底、并发', icon: AudioLines },
   { id: 'apple' as TabId, label: 'Apple Music', desc: '编码、目录、歌词、解密', icon: Music2 },
   { id: 'meta' as TabId, label: '元数据与刮削', desc: '标签、封面、Emby 刮削', icon: FileText },
   { id: 'filter' as TabId, label: '过滤', desc: '屏蔽词与隐藏规则', icon: Ban },
+  { id: 'notify' as TabId, label: '通知推送', desc: '企业微信应用消息', icon: Bell },
 ]
 const active = ref<TabId>('storage')
 
@@ -92,7 +106,10 @@ function addToken(token: string) {
 async function save() {
   saving.value = true
   try {
-    await app.saveSettings({ ...form })
+    const payload: Partial<Settings> & { wecomCorpSecret?: string } = { ...form }
+    if (secretInput.value.trim()) payload.wecomCorpSecret = secretInput.value.trim()
+    await app.saveSettings(payload)
+    secretInput.value = ''
     toast.success('设置已保存，新任务立即生效')
     dirty.value = false
   } catch (err) {
@@ -102,9 +119,33 @@ async function save() {
   }
 }
 
+async function testWecom() {
+  testingWecom.value = true
+  try {
+    const res = await api<{ ok: boolean; error?: string; errcode?: number; errmsg?: string; warning?: string }>('/settings/wecom/test', {
+      method: 'POST',
+      body: JSON.stringify({}),
+    })
+    if (res.ok) {
+      toast.success(res.warning || '测试消息已发送，请查看企业微信')
+    } else {
+      const detail = res.errcode !== undefined ? `（errcode ${res.errcode}${res.errmsg ? `：${res.errmsg}` : ''}）` : ''
+      toast.error(`${res.error || '测试发送失败'}${detail}`)
+    }
+  } catch (err) {
+    toast.error(err instanceof Error ? err.message : '测试发送失败')
+  } finally {
+    testingWecom.value = false
+  }
+}
+
 watch(form, () => {
   if (ready) dirty.value = true
 }, { deep: true })
+
+watch(secretInput, () => {
+  if (ready) dirty.value = true
+})
 
 onMounted(async () => {
   await Promise.all([app.loadSettings(), app.loadAccounts()])
@@ -319,6 +360,49 @@ onMounted(async () => {
               @input="form.blockWords = ($event.target as HTMLTextAreaElement).value.split('\n').map((s) => s.trim()).filter(Boolean)"
             />
             <Toggle v-model="form.hideBlocked" class="mt-3" label="在搜索结果中隐藏被屏蔽歌曲" desc="关闭时仍显示，但下载按钮不可用" />
+          </section>
+        </template>
+
+        <!-- 企业微信推送 -->
+        <template v-else-if="active === 'notify'">
+          <section class="k-card rise p-5">
+            <h2 class="flex items-center gap-2 text-sm font-semibold"><Bell :size="16" class="text-emerald-300" /> 企业微信推送</h2>
+            <p class="mt-1 text-xs text-zinc-500">通过企业微信自建应用消息通知下载完成、下载失败和订阅更新</p>
+            <Toggle v-model="form.wecomEnabled" class="mt-3" label="启用企业微信推送" desc="关闭后不会发送任何事件通知（测试消息仍可单独发送）" />
+            <div class="mt-4 grid gap-3 sm:grid-cols-2">
+              <label class="block text-[11px] text-zinc-500">企业 ID（CorpID）
+                <input v-model="form.wecomCorpId" spellcheck="false" autocomplete="off" class="mt-1 w-full rounded-xl border border-white/10 bg-black/40 px-3 py-2 font-mono text-xs text-zinc-200 outline-none focus:border-violet-400/40" placeholder="wwxxxxxxxx" />
+              </label>
+              <label class="block text-[11px] text-zinc-500">应用 ID（AgentID）
+                <input v-model="form.wecomAgentId" spellcheck="false" autocomplete="off" class="mt-1 w-full rounded-xl border border-white/10 bg-black/40 px-3 py-2 font-mono text-xs text-zinc-200 outline-none focus:border-violet-400/40" placeholder="1000002" />
+              </label>
+              <label class="block text-[11px] text-zinc-500">应用 Secret
+                <input v-model="secretInput" type="password" spellcheck="false" autocomplete="new-password" class="mt-1 w-full rounded-xl border border-white/10 bg-black/40 px-3 py-2 font-mono text-xs text-zinc-200 outline-none focus:border-violet-400/40" :placeholder="wecomSecretSet ? '已设置，留空保持不变' : '应用的 CorpSecret'" />
+              </label>
+              <label class="block text-[11px] text-zinc-500">接收人（UserID）
+                <input v-model="form.wecomToUser" spellcheck="false" autocomplete="off" class="mt-1 w-full rounded-xl border border-white/10 bg-black/40 px-3 py-2 font-mono text-xs text-zinc-200 outline-none focus:border-violet-400/40" placeholder="userid1, userid2 或 @all" />
+              </label>
+            </div>
+            <p class="mt-2 text-[10px] leading-relaxed text-zinc-600">Secret 加密保存，接口不会回显；接收人多个用逗号分隔，@all 表示应用可见范围内全部成员。</p>
+          </section>
+
+          <section class="k-card rise p-5">
+            <h2 class="flex items-center gap-2 text-sm font-semibold"><Gauge :size="16" class="text-cyan-300" /> 通知事件</h2>
+            <div class="mt-3 grid gap-2">
+              <Toggle v-model="form.wecomNotifyDone" label="下载完成" desc="歌曲落盘后发送标题、来源、音质与文件路径" />
+              <Toggle v-model="form.wecomNotifyFailed" label="下载失败" desc="任务失败时发送标题与失败原因" />
+              <Toggle v-model="form.wecomNotifySubscription" label="订阅更新" desc="订阅扫描到新歌曲或扫描失败时通知" />
+            </div>
+          </section>
+
+          <section class="k-card rise p-5">
+            <h2 class="flex items-center gap-2 text-sm font-semibold"><Send :size="16" class="text-violet-300" /> 测试连接</h2>
+            <p class="mt-1 text-xs text-zinc-500">使用已保存的配置发送一条测试消息，请先保存设置。</p>
+            <button :disabled="testingWecom" class="k-btn mt-3 border border-white/10 bg-white/[0.04] px-4 py-2 text-xs text-zinc-200 transition hover:border-violet-400/40" @click="testWecom">
+              <Loader2 v-if="testingWecom" :size="14" class="animate-spin" />
+              <Send v-else :size="14" />
+              发送测试消息
+            </button>
           </section>
         </template>
       </div>

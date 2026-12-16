@@ -126,6 +126,15 @@ export interface Settings {
   appleEmbedLyric: boolean
   appleSaveLrc: boolean
   appleCoverSize: string
+  wecomEnabled: boolean
+  wecomCorpId: string
+  wecomAgentId: string
+  wecomToUser: string
+  wecomNotifyDone: boolean
+  wecomNotifyFailed: boolean
+  wecomNotifySubscription: boolean
+  /** 只读：后端是否已保存企业微信应用 Secret（密文不会回显） */
+  wecomSecretSet?: boolean
 }
 
 const TOKEN_KEY = 'sq_token'

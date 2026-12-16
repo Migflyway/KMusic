@@ -6,6 +6,7 @@ import { enqueueTask } from './download/pipeline.js'
 import { findBlocked } from './download/filter.js'
 import { findExistingFile } from './library.js'
 import { keepAliveAccounts } from './accountHealth.js'
+import { notifyEvent } from './notify/wecom.js'
 
 let timer: ReturnType<typeof setInterval> | null = null
 let scanning = false
@@ -120,6 +121,16 @@ export async function scanSubscription(id: number): Promise<{ queued: number; me
   db.prepare(
     "UPDATE subscriptions SET last_scan_at = ?, next_scan_at = ?, last_status = 'ok', last_message = ?, updated_at = ? WHERE id = ?",
   ).run(ts, next, message, ts, sub.id)
+  if (queued > 0) {
+    notifyEvent({
+      type: 'subscription',
+      subscriptionId: sub.id,
+      name: sub.name,
+      queued,
+      message,
+      scanAt: ts,
+    })
+  }
   return { queued, message }
 }
 
@@ -151,6 +162,13 @@ async function tick() {
           "UPDATE subscriptions SET last_scan_at = ?, next_scan_at = ?, last_status = 'error', last_message = ?, updated_at = ? WHERE id = ?",
         ).run(ts, next, message, ts, sub.id)
         console.error(`[subscription ${sub.id}]`, message)
+        notifyEvent({
+          type: 'subscriptionFailed',
+          subscriptionId: sub.id,
+          name: sub.name,
+          error: message,
+          scanAt: ts,
+        })
       }
     }
   } finally {
