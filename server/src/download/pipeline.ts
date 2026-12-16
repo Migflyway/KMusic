@@ -30,6 +30,13 @@ const execFileAsync = promisify(execFile)
 
 const tmpRoot = path.join(config.dataDir, 'tmp')
 
+function elapsedMs(createdAt?: string): number | undefined {
+  const started = createdAt ? Date.parse(createdAt) : NaN
+  if (!Number.isFinite(started)) return undefined
+  const diff = Date.now() - started
+  return diff >= 0 ? diff : undefined
+}
+
 export function enqueueTask(id: number) {
   if (queued.has(id)) return
   queued.add(id)
@@ -357,8 +364,11 @@ async function processAppleTask(task: TaskRow): Promise<void> {
     taskId: task.id,
     title: task.title,
     artists: task.artists || undefined,
+    album: task.album || undefined,
     provider: task.provider,
     quality: codecs.join(' / '),
+    sizeBytes: bytes,
+    durationMs: elapsedMs(task.created_at),
     filePath,
   })
   await fs.promises.rm(root, { recursive: true, force: true }).catch(() => {})
@@ -735,8 +745,11 @@ async function processTask(task: TaskRow) {
     taskId: task.id,
     title: task.title,
     artists: task.artists || undefined,
+    album: metaAlbum || track.album || undefined,
     provider: task.provider,
     quality: resolved.quality,
+    sizeBytes: size,
+    durationMs: elapsedMs(task.created_at),
     filePath: target,
   })
   await fs.promises.rm(workDir, { recursive: true, force: true })

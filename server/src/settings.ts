@@ -39,6 +39,8 @@ export interface Settings {
   wecomAgentId: string
   wecomToUser: string
   wecomApiBase: string
+  /** KMusic 对外访问地址（用于消息里的跳转链接，如 http://nas:8090；留空则自动使用最近访问地址） */
+  wecomSiteUrl: string
   wecomNotifyDone: boolean
   wecomNotifyFailed: boolean
   wecomNotifySubscription: boolean
@@ -78,6 +80,7 @@ export const DEFAULT_SETTINGS: Settings = {
   wecomAgentId: '',
   wecomToUser: '',
   wecomApiBase: 'https://qyapi.weixin.qq.com',
+  wecomSiteUrl: '',
   wecomNotifyDone: true,
   wecomNotifyFailed: true,
   wecomNotifySubscription: true,
@@ -124,4 +127,17 @@ export function setWecomSecret(plain: string): void {
 /** 对外返回的设置：不含 Secret 明文/密文，只暴露是否已设置 */
 export function getPublicSettings(): Settings & { wecomSecretSet: boolean } {
   return { ...getSettings(), wecomSecretSet: isWecomSecretSet() }
+}
+
+const PUBLIC_BASE_KEY = 'publicBaseUrl'
+
+/** 最近一次从浏览器请求头记录到的 KMusic 对外地址 */
+export function getRememberedBaseUrl(): string {
+  return getSetting<string>(PUBLIC_BASE_KEY, '')
+}
+
+export function setRememberedBaseUrl(url: string): void {
+  if (!url) return
+  if (getSetting<string>(PUBLIC_BASE_KEY, '') === url) return
+  setSetting(PUBLIC_BASE_KEY, url)
 }

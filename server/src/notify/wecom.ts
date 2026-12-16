@@ -1,12 +1,13 @@
 import crypto from 'node:crypto'
 import { logEvent } from '../logger.js'
-import { getSettings, getWecomSecret } from '../settings.js'
+import { getSettings, getWecomSecret, getRememberedBaseUrl, setRememberedBaseUrl } from '../settings.js'
 
 const DEFAULT_API_BASE = 'https://qyapi.weixin.qq.com'
 const REQUEST_TIMEOUT_MS = 10_000
 const DEDUPE_TTL_MS = 7 * 24 * 3600_000
 const RATE_WINDOW_MS = 60_000
 const RATE_MAX = 20
+const MAX_MESSAGE_BYTES = 2048
 
 export type WecomResult =
   | { ok: true; warning?: string }
@@ -18,8 +19,11 @@ export type NotifyEvent =
       taskId: number
       title: string
       artists?: string
+      album?: string
       provider?: string
       quality?: string
+      sizeBytes?: number
+      durationMs?: number
       filePath?: string
     }
   | {
@@ -35,6 +39,8 @@ export type NotifyEvent =
       subscriptionId: number
       name: string
       queued: number
+      skipped?: number
+      tracks?: string[]
       message?: string
       scanAt: string
     }
@@ -70,6 +76,16 @@ const PROVIDER_LABEL: Record<string, string> = {
   qishui: '汽水音乐',
   ximalaya: '喜马拉雅',
   apple: 'Apple Music',
+}
+
+const QUALITY_TEXT: Record<string, string> = {
+  hires: 'Hi-Res 24bit',
+  flac: '无损 FLAC',
+  '320': '320K',
+  '128': '128K',
+  alac: 'ALAC 无损',
+  atmos: 'Dolby Atmos',
+  aac: 'AAC',
 }
 
 // ---------- token 缓存 ----------
@@ -187,14 +203,63 @@ function readConfig(): { ok: true; cfg: WecomConfig } | { ok: false; error: stri
   return { ok: true, cfg: { apiBase, corpId, agentId: Number(agentRaw), secret, toUser } }
 }
 
+// ---------- 对外地址（网页链接） ----------
+function normalizeOrigin(value: unknown): string {
+  const raw = String(value || '').trim()
+  if (!raw) return ''
+  try {
+    const u = new URL(raw)
+    if ((u.protocol !== 'http:' && u.protocol !== 'https:') || u.username || u.password) return ''
+    return u.origin
+  } catch {
+    return ''
+  }
+}
+
+function isLoopbackHost(hostname: string): boolean {
+  const h = hostname.toLowerCase()
+  return h === 'localhost' || h === '127.0.0.1' || h === '::1' || h === '[::1]' || h === '0.0.0.0'
+}
+
+/** 从设置项或最近一次浏览器请求头里解析 KMusic 对外地址；拿不到返回空字符串 */
+export function resolveSiteUrl(): string {
+  const explicit = normalizeOrigin(getSettings().wecomSiteUrl)
+  if (explicit) return explicit
+  return normalizeOrigin(getRememberedBaseUrl())
+}
+
+/** 记录浏览器实际访问 KMusic 的来源（忽略本机回环地址），用于消息里的跳转链接 */
+export function capturePublicBaseUrl(headers: Record<string, unknown>): void {
+  try {
+    const pick = (name: string) => {
+      const v = headers[name]
+      if (Array.isArray(v)) return String(v[0] || '').trim()
+      return v ? String(v).trim() : ''
+    }
+    const origin = normalizeOrigin(pick('origin'))
+    if (origin && !isLoopbackHost(new URL(origin).hostname)) {
+      setRememberedBaseUrl(origin)
+      return
+    }
+    const host = (pick('x-forwarded-host').split(',')[0] || pick('host')).trim()
+    if (!host) return
+    const proto = pick('x-forwarded-proto').split(',')[0].trim() || 'http'
+    const base = normalizeOrigin(`${proto}://${host}`)
+    if (base && !isLoopbackHost(new URL(base).hostname)) setRememberedBaseUrl(base)
+  } catch {
+    /* 忽略 */
+  }
+}
+
 // ---------- 发送 ----------
 async function sendRaw(cfg: WecomConfig, content: string): Promise<string | undefined> {
   const key = configKey(cfg)
+  // 企业微信自建应用 message/send 支持 markdown（≤2048 字节 UTF-8）
   const body = {
     touser: cfg.toUser,
     agentid: cfg.agentId,
-    msgtype: 'text',
-    text: { content: clipBytes(content, 2048) },
+    msgtype: 'markdown',
+    markdown: { content: clipBytes(content, MAX_MESSAGE_BYTES) },
     enable_duplicate_check: 1,
     duplicate_check_interval: 60,
   }
@@ -265,41 +330,182 @@ function clipBytes(text: string, limit: number): string {
   return buf.toString('utf8').replace(/\uFFFD+$/g, '') + '…'
 }
 
-function clipChars(text: string, limit: number): string {
-  const s = String(text || '').replace(/\s+/g, ' ').trim()
-  return s.length > limit ? s.slice(0, limit - 1) + '…' : s
+/** 动态文本清洗：折叠空白、截断、避免破坏 markdown 结构 */
+function mdText(value: unknown, limit: number): string {
+  const s = String(value ?? '')
+    .replace(/\s+/g, ' ')
+    .trim()
+  if (!s) return ''
+  const clipped = s.length > limit ? s.slice(0, limit - 1) + '…' : s
+  return clipped.replace(/\*/g, '＊').replace(/`/g, "'").replace(/\[/g, '［').replace(/\]/g, '］')
 }
 
-function titleLine(title: string, artists?: string): string {
-  return artists ? `${title} - ${artists}` : title
+function quoteLines(lines: string[]): string {
+  return lines
+    .filter((l) => Boolean(l && l.trim()))
+    .map((l) => `> ${l}`)
+    .join('\n')
 }
 
-function formatEvent(ev: NotifyEvent): string {
+function joinSections(sections: string[]): string {
+  return sections
+    .filter((s) => Boolean(s && s.trim()))
+    .join('\n\n')
+}
+
+function formatSize(bytes?: number): string {
+  if (!bytes || !Number.isFinite(bytes) || bytes <= 0) return ''
+  if (bytes < 1024) return `${Math.round(bytes)} B`
+  const kb = bytes / 1024
+  if (kb < 1024) return `${kb.toFixed(kb >= 100 ? 0 : 1)} KB`
+  const mb = kb / 1024
+  if (mb < 1024) return `${mb.toFixed(1)} MB`
+  return `${(mb / 1024).toFixed(2)} GB`
+}
+
+function formatDuration(ms?: number): string {
+  if (ms === undefined || !Number.isFinite(ms) || ms < 0) return ''
+  const total = Math.round(ms / 1000)
+  if (total < 60) return `${total} 秒`
+  const m = Math.floor(total / 60)
+  const sec = total % 60
+  if (m < 60) return sec ? `${m} 分 ${sec} 秒` : `${m} 分钟`
+  const h = Math.floor(m / 60)
+  const mm = m % 60
+  return mm ? `${h} 小时 ${mm} 分` : `${h} 小时`
+}
+
+function formatTime(d: Date): string {
+  try {
+    return new Intl.DateTimeFormat('zh-CN', {
+      timeZone: 'Asia/Shanghai',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    }).format(d)
+  } catch {
+    return ''
+  }
+}
+
+function providerLabel(provider?: string): string {
+  if (!provider) return ''
+  return PROVIDER_LABEL[provider] || provider
+}
+
+function qualityLabel(quality?: string): string {
+  if (!quality) return ''
+  return quality
+    .split('/')
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .map((s) => QUALITY_TEXT[s] || s)
+    .join(' + ')
+}
+
+function titleBlock(title?: string, artists?: string): string {
+  const t = mdText(title, 60)
+  const a = mdText(artists, 40)
+  if (t && a) return `**${t}** · ${a}`
+  if (t) return `**${t}**`
+  if (a) return a
+  return ''
+}
+
+function trailingLink(url: string, label: string): string {
+  return url ? `[${label}](${url})` : ''
+}
+
+/** 生成事件消息的 markdown 文本（企业微信自建应用 markdown 子集） */
+export function formatEventMarkdown(ev: NotifyEvent, site = ''): string {
+  const base = normalizeOrigin(site)
   switch (ev.type) {
     case 'done': {
-      const lines = ['🎵 KMusic 下载完成', titleLine(ev.title, ev.artists)]
-      const meta: string[] = []
-      if (ev.provider) meta.push(`来源：${PROVIDER_LABEL[ev.provider] || ev.provider}`)
-      if (ev.quality) meta.push(`音质：${ev.quality}`)
-      if (meta.length) lines.push(meta.join(' · '))
-      if (ev.filePath) lines.push(`文件：${clipChars(ev.filePath, 300)}`)
-      return lines.join('\n')
+      const spec = [
+        qualityLabel(ev.quality),
+        providerLabel(ev.provider),
+        formatSize(ev.sizeBytes),
+        ev.durationMs !== undefined ? `用时 ${formatDuration(ev.durationMs)}` : '',
+      ]
+        .filter(Boolean)
+        .join(' · ')
+      const album = mdText(ev.album, 40)
+      const quote = quoteLines([
+        album ? `专辑：${album}` : '',
+        spec ? `规格：${spec}` : '',
+      ])
+      return clipBytes(
+        joinSections([
+          '### 🎵 下载完成',
+          titleBlock(ev.title, ev.artists),
+          quote,
+          trailingLink(base ? `${base}/tasks?task=${ev.taskId}` : '', '在 KMusic 中查看 ›'),
+        ]),
+        MAX_MESSAGE_BYTES,
+      )
     }
     case 'failed': {
-      const lines = ['⚠️ KMusic 下载失败', titleLine(ev.title, ev.artists)]
-      if (ev.provider) lines.push(`来源：${PROVIDER_LABEL[ev.provider] || ev.provider}`)
-      lines.push(`原因：${clipChars(ev.error || '未知错误', 400)}`)
-      return lines.join('\n')
+      const quote = quoteLines([
+        providerLabel(ev.provider) ? `来源：${providerLabel(ev.provider)}` : '',
+        `原因：${mdText(ev.error || '未知错误', 300)}`,
+      ])
+      return clipBytes(
+        joinSections([
+          '### ⚠️ 下载失败',
+          titleBlock(ev.title, ev.artists),
+          quote,
+          trailingLink(base ? `${base}/tasks?task=${ev.taskId}` : '', '在 KMusic 中查看 ›'),
+        ]),
+        MAX_MESSAGE_BYTES,
+      )
     }
-    case 'subscription':
-      return [
-        '🔔 KMusic 订阅更新',
-        ev.name,
-        ev.message || `新增 ${ev.queued} 首`,
-      ].join('\n')
-    case 'subscriptionFailed':
-      return ['⚠️ KMusic 订阅扫描失败', ev.name, `原因：${clipChars(ev.error || '未知错误', 400)}`].join('\n')
+    case 'subscription': {
+      const tracks = (ev.tracks || []).map((t) => mdText(t, 80)).filter(Boolean)
+      const shown = tracks.slice(0, 8)
+      const lines: string[] = [`新增 **${ev.queued}** 首`]
+      if (ev.skipped && ev.skipped > 0) lines.push(`跳过 ${ev.skipped} 首（已存在或命中屏蔽词）`)
+      for (const t of shown) lines.push(`· ${t}`)
+      if (ev.queued > shown.length) lines.push(`… 等共 ${ev.queued} 首`)
+      if (!tracks.length && ev.message) lines.push(mdText(ev.message, 120))
+      return clipBytes(
+        joinSections([
+          '### 🔔 订阅更新',
+          titleBlock(ev.name),
+          quoteLines(lines),
+          trailingLink(base ? `${base}/playlists` : '', '在 KMusic 中查看 ›'),
+        ]),
+        MAX_MESSAGE_BYTES,
+      )
+    }
+    case 'subscriptionFailed': {
+      return clipBytes(
+        joinSections([
+          '### ⚠️ 订阅扫描失败',
+          titleBlock(ev.name),
+          quoteLines([`原因：${mdText(ev.error || '未知错误', 300)}`]),
+          trailingLink(base ? `${base}/playlists` : '', '在 KMusic 中查看 ›'),
+        ]),
+        MAX_MESSAGE_BYTES,
+      )
+    }
   }
+}
+
+export function formatTestMessage(site = '', now = new Date()): string {
+  const base = normalizeOrigin(site)
+  const time = formatTime(now)
+  return clipBytes(
+    joinSections([
+      '### ✅ 企业微信推送测试',
+      '**KMusic** 已成功连接企业微信',
+      quoteLines(['下载完成 · 下载失败 · 订阅更新', time ? `发送时间：${time}` : '']),
+      trailingLink(base, '打开 KMusic ›'),
+    ]),
+    MAX_MESSAGE_BYTES,
+  )
 }
 
 function eventKey(ev: NotifyEvent): string {
@@ -308,8 +514,8 @@ function eventKey(ev: NotifyEvent): string {
 }
 
 // ---------- 对外接口 ----------
-/** 发送一条纯文本消息；任何失败只返回脱敏结果，不抛异常 */
-export async function sendWecomText(content: string): Promise<WecomResult> {
+/** 发送一条 markdown 消息；任何失败只返回脱敏结果，不抛异常 */
+export async function sendWecomMarkdown(content: string): Promise<WecomResult> {
   try {
     const cfgResult = readConfig()
     if (!cfgResult.ok) return { ok: false, error: cfgResult.error }
@@ -329,7 +535,7 @@ export async function sendWecomText(content: string): Promise<WecomResult> {
 
 /** 发送测试消息（使用已保存的配置） */
 export async function sendWecomTest(): Promise<WecomResult> {
-  const result = await sendWecomText('✅ KMusic 企业微信推送测试\n如果你收到这条消息，说明推送配置已生效。')
+  const result = await sendWecomMarkdown(formatTestMessage(resolveSiteUrl()))
   if (result.ok) logEvent('info', '推送', '企业微信测试消息已发送')
   return result
 }
@@ -342,9 +548,9 @@ export function notifyEvent(ev: NotifyEvent): void {
     if ((ev.type === 'done' && !s.wecomNotifyDone) || (ev.type === 'failed' && !s.wecomNotifyFailed)) return
     if ((ev.type === 'subscription' || ev.type === 'subscriptionFailed') && !s.wecomNotifySubscription) return
     if (!claimOnce(eventKey(ev))) return
-    const content = formatEvent(ev)
-    void sendWecomText(content).catch(() => {
-      /* sendWecomText 已兜底 */
+    const content = formatEventMarkdown(ev, resolveSiteUrl())
+    void sendWecomMarkdown(content).catch(() => {
+      /* sendWecomMarkdown 已兜底 */
     })
   } catch {
     /* 通知失败不影响主流程 */

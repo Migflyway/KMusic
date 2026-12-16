@@ -65,6 +65,7 @@ const form = reactive<Settings>({
   wecomAgentId: '',
   wecomToUser: '',
   wecomApiBase: 'https://qyapi.weixin.qq.com',
+  wecomSiteUrl: '',
   wecomNotifyDone: true,
   wecomNotifyFailed: true,
   wecomNotifySubscription: true,
@@ -385,11 +386,14 @@ onMounted(async () => {
               <label class="block text-[11px] text-zinc-500">接收人（UserID）
                 <input v-model="form.wecomToUser" spellcheck="false" autocomplete="off" class="mt-1 w-full rounded-xl border border-white/10 bg-black/40 px-3 py-2 font-mono text-xs text-zinc-200 outline-none focus:border-violet-400/40" placeholder="userid1, userid2 或 @all" />
               </label>
+              <label class="block text-[11px] text-zinc-500 sm:col-span-2">KMusic 对外地址（可选）
+                <input v-model="form.wecomSiteUrl" spellcheck="false" autocomplete="off" class="mt-1 w-full rounded-xl border border-white/10 bg-black/40 px-3 py-2 font-mono text-xs text-zinc-200 outline-none focus:border-violet-400/40" placeholder="如 http://nas:8090，留空自动使用最近访问地址" />
+              </label>
               <label class="block text-[11px] text-zinc-500 sm:col-span-2">API 地址（可选）
                 <input v-model="form.wecomApiBase" spellcheck="false" autocomplete="off" class="mt-1 w-full rounded-xl border border-white/10 bg-black/40 px-3 py-2 font-mono text-xs text-zinc-200 outline-none focus:border-violet-400/40" placeholder="https://qyapi.weixin.qq.com" />
               </label>
             </div>
-            <p class="mt-2 text-[10px] leading-relaxed text-zinc-600">Secret 加密保存，接口不会回显；接收人多个用逗号分隔，@all 表示应用可见范围内全部成员。API 地址留空使用官方地址，仅在自建反向代理时修改。</p>
+            <p class="mt-2 text-[10px] leading-relaxed text-zinc-600">消息为 markdown 排版，Secret 加密保存、接口不回显；接收人多个用逗号分隔，@all 表示应用可见范围内全部成员。对外地址用于消息里的跳转链接；API 地址留空使用官方地址，仅在自建反向代理时修改。</p>
           </section>
 
           <section class="k-card rise p-5">
