@@ -41,6 +41,20 @@ const settingsSchema = z.object({
     .refine((v) => /^\d*$/.test(v), 'AgentID 必须为数字')
     .optional(),
   wecomToUser: z.string().trim().max(500).optional(),
+  wecomApiBase: z
+    .string()
+    .trim()
+    .max(200)
+    .refine((v) => {
+      if (!v) return true
+      try {
+        const u = new URL(v)
+        return (u.protocol === 'http:' || u.protocol === 'https:') && !u.username && !u.password && !u.search && !u.hash
+      } catch {
+        return false
+      }
+    }, 'API 地址需为不带账号、查询参数和片段的 http/https 地址')
+    .optional(),
   wecomCorpSecret: z.string().max(512).optional(),
   wecomNotifyDone: z.boolean().optional(),
   wecomNotifyFailed: z.boolean().optional(),

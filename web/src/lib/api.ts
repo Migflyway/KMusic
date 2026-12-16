@@ -131,6 +131,7 @@ export interface Settings {
   wecomCorpId: string
   wecomAgentId: string
   wecomToUser: string
+  wecomApiBase: string
   wecomNotifyDone: boolean
   wecomNotifyFailed: boolean
   wecomNotifySubscription: boolean

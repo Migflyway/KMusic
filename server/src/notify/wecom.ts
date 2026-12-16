@@ -2,7 +2,7 @@ import crypto from 'node:crypto'
 import { logEvent } from '../logger.js'
 import { getSettings, getWecomSecret } from '../settings.js'
 
-const API_BASE = 'https://qyapi.weixin.qq.com'
+const DEFAULT_API_BASE = 'https://qyapi.weixin.qq.com'
 const REQUEST_TIMEOUT_MS = 10_000
 const DEDUPE_TTL_MS = 7 * 24 * 3600_000
 const RATE_WINDOW_MS = 60_000
@@ -47,6 +47,7 @@ export type NotifyEvent =
     }
 
 interface WecomConfig {
+  apiBase: string
   corpId: string
   agentId: number
   secret: string
@@ -76,7 +77,14 @@ let tokenCache: { key: string; token: string; expiresAt: number } | null = null
 let tokenInflight: { key: string; promise: Promise<string> } | null = null
 
 function configKey(cfg: WecomConfig): string {
-  return crypto.createHash('sha256').update(cfg.corpId).update('\0').update(cfg.secret).digest('hex')
+  return crypto
+    .createHash('sha256')
+    .update(cfg.apiBase)
+    .update('\0')
+    .update(cfg.corpId)
+    .update('\0')
+    .update(cfg.secret)
+    .digest('hex')
 }
 
 function invalidateToken(key: string) {
@@ -118,7 +126,7 @@ async function getAccessToken(cfg: WecomConfig): Promise<string> {
     let res: Response
     try {
       const url =
-        `${API_BASE}/cgi-bin/gettoken?corpid=${encodeURIComponent(cfg.corpId)}` +
+        `${cfg.apiBase}/cgi-bin/gettoken?corpid=${encodeURIComponent(cfg.corpId)}` +
         `&corpsecret=${encodeURIComponent(cfg.secret)}`
       res = await fetch(url, { signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) })
     } catch (err) {
@@ -160,12 +168,23 @@ function readConfig(): { ok: true; cfg: WecomConfig } | { ok: false; error: stri
   const agentRaw = String(s.wecomAgentId || '').trim()
   const secret = getWecomSecret().trim()
   const toUser = normalizeToUser(String(s.wecomToUser || ''))
+  const rawBase = String(s.wecomApiBase || '').trim() || DEFAULT_API_BASE
+  let apiBase: string
+  try {
+    const u = new URL(rawBase)
+    if ((u.protocol !== 'http:' && u.protocol !== 'https:') || u.username || u.password || u.search || u.hash) {
+      return { ok: false, error: '企业微信 API 地址不合法' }
+    }
+    apiBase = rawBase.replace(/\/+$/, '')
+  } catch {
+    return { ok: false, error: '企业微信 API 地址不合法' }
+  }
 
   if (!corpId) return { ok: false, error: '未配置企业微信 CorpID' }
   if (!/^\d+$/.test(agentRaw)) return { ok: false, error: '未配置有效的企业微信 AgentID' }
   if (!secret) return { ok: false, error: '未配置企业微信应用 Secret' }
   if (!toUser) return { ok: false, error: '未配置企业微信接收人' }
-  return { ok: true, cfg: { corpId, agentId: Number(agentRaw), secret, toUser } }
+  return { ok: true, cfg: { apiBase, corpId, agentId: Number(agentRaw), secret, toUser } }
 }
 
 // ---------- 发送 ----------
@@ -184,7 +203,7 @@ async function sendRaw(cfg: WecomConfig, content: string): Promise<string | unde
     const token = await getAccessToken(cfg)
     let res: Response
     try {
-      res = await fetch(`${API_BASE}/cgi-bin/message/send?access_token=${encodeURIComponent(token)}`, {
+      res = await fetch(`${cfg.apiBase}/cgi-bin/message/send?access_token=${encodeURIComponent(token)}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body),

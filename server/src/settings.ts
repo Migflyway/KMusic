@@ -38,6 +38,7 @@ export interface Settings {
   wecomCorpId: string
   wecomAgentId: string
   wecomToUser: string
+  wecomApiBase: string
   wecomNotifyDone: boolean
   wecomNotifyFailed: boolean
   wecomNotifySubscription: boolean
@@ -76,6 +77,7 @@ export const DEFAULT_SETTINGS: Settings = {
   wecomCorpId: '',
   wecomAgentId: '',
   wecomToUser: '',
+  wecomApiBase: 'https://qyapi.weixin.qq.com',
   wecomNotifyDone: true,
   wecomNotifyFailed: true,
   wecomNotifySubscription: true,
