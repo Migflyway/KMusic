@@ -9,6 +9,7 @@ import { getSettings, saveSettings } from '../settings.js'
 import type { AccountRow } from '../types.js'
 import { createQrSession, pollQrSession } from '../providers/qq/login.js'
 import { createWxSession, pollWxSession } from '../providers/qq/wxlogin.js'
+import { createQrSession as createKugouQrSession, pollQrSession as pollKugouQrSession } from '../providers/kugou/login.js'
 import * as ne from '../providers/netease/api.js'
 import * as qs from '../providers/qishui/api.js'
 import { cleanCookie, upsertAccount } from '../accountStore.js'
@@ -131,6 +132,16 @@ export function registerAccountRoutes(app: FastifyInstance) {
   app.get('/api/accounts/qq/qr/:id', async (req, reply) => {
     try {
       return await pollQrSession(String((req.params as any).id))
+    } catch (err) {
+      return reply.code(404).send({ error: err instanceof Error ? err.message : '二维码会话不存在' })
+    }
+  })
+
+  app.post('/api/accounts/kugou/qr', async () => createKugouQrSession())
+
+  app.get('/api/accounts/kugou/qr/:id', async (req, reply) => {
+    try {
+      return await pollKugouQrSession(String((req.params as any).id))
     } catch (err) {
       return reply.code(404).send({ error: err instanceof Error ? err.message : '二维码会话不存在' })
     }

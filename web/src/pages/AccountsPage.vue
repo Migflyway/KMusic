@@ -31,7 +31,7 @@ const dialog = useDialogStore()
 
 const open = ref(false)
 const mode = ref<'qr' | 'cookie'>('qr')
-const provider = ref<'qq' | 'netease' | 'qishui' | 'apple'>('qq')
+const provider = ref<'qq' | 'netease' | 'qishui' | 'kugou' | 'apple'>('qq')
 const qqLoginType = ref<'qq' | 'wx'>('qq')
 const cookie = ref('')
 const submitting = ref(false)
@@ -41,6 +41,7 @@ const checking = ref<number | null>(null)
 function providerLabel(account: { provider: string; loginType?: string }) {
   if (account.provider === 'netease') return '网易云'
   if (account.provider === 'qishui') return '汽水'
+  if (account.provider === 'kugou') return '酷狗'
   if (account.provider === 'apple') return 'Apple Music'
   if (account.provider === 'qq' && account.loginType === 'weixin') return '微信'
   return 'QQ'
@@ -171,7 +172,7 @@ async function makeDefault(id: number) {
 }
 
 async function openRelogin(account: any) {
-  provider.value = account.provider as 'qq' | 'netease' | 'qishui' | 'apple'
+  provider.value = account.provider as 'qq' | 'netease' | 'qishui' | 'kugou' | 'apple'
   mode.value = 'qr'
   qqLoginType.value = account.loginType === 'weixin' ? 'wx' : 'qq'
   qr.value = null
@@ -286,7 +287,7 @@ async function remove(id: number) {
           <div class="w-full max-w-lg overflow-hidden rounded-t-3xl border border-white/10 bg-[#0d0f15] shadow-2xl sm:rounded-3xl">
             <div class="space-y-2.5 border-b border-white/[0.06] px-5 py-3.5">
               <div class="flex items-center justify-between">
-                <div class="flex gap-1 rounded-xl border border-white/[0.07] bg-white/[0.03] p-1">
+                <div class="flex flex-wrap gap-1 rounded-xl border border-white/[0.07] bg-white/[0.03] p-1">
                   <button class="rounded-lg px-3 py-1.5 text-xs transition" :class="provider === 'qq' ? 'bg-violet-500/20 text-violet-100' : 'text-zinc-500'" @click="provider = 'qq'; qr = null; stopPoll()">
                     QQ 音乐
                   </button>
@@ -295,6 +296,9 @@ async function remove(id: number) {
                   </button>
                   <button class="rounded-lg px-3 py-1.5 text-xs transition" :class="provider === 'qishui' ? 'bg-violet-500/20 text-violet-100' : 'text-zinc-500'" @click="provider = 'qishui'; mode = 'qr'; qr = null; stopPoll()">
                     汽水音乐
+                  </button>
+                  <button class="rounded-lg px-3 py-1.5 text-xs transition" :class="provider === 'kugou' ? 'bg-violet-500/20 text-violet-100' : 'text-zinc-500'" @click="provider = 'kugou'; mode = 'qr'; qr = null; stopPoll()">
+                    酷狗音乐
                   </button>
                   <button class="rounded-lg px-3 py-1.5 text-xs transition" :class="provider === 'apple' ? 'bg-violet-500/20 text-violet-100' : 'text-zinc-500'" @click="provider = 'apple'; mode = 'cookie'; qr = null; stopPoll()">
                     Apple Music
@@ -308,7 +312,7 @@ async function remove(id: number) {
                 <button v-if="provider !== 'apple'" class="flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs transition" :class="mode === 'qr' ? 'bg-white/[0.09] text-white' : 'text-zinc-500'" @click="mode = 'qr'">
                   <QrCode :size="13" /> 扫码登录
                 </button>
-                <button v-if="provider !== 'qishui'" class="flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs transition" :class="mode === 'cookie' ? 'bg-white/[0.09] text-white' : 'text-zinc-500'" @click="mode = 'cookie'">
+                <button v-if="provider !== 'qishui' && provider !== 'kugou'" class="flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs transition" :class="mode === 'cookie' ? 'bg-white/[0.09] text-white' : 'text-zinc-500'" @click="mode = 'cookie'">
                   <Cookie :size="13" /> {{ provider === 'apple' ? '启用 Apple' : 'Cookie 导入' }}
                 </button>
               </div>
@@ -324,9 +328,9 @@ async function remove(id: number) {
                   <div v-if="!qr" class="grid h-40 w-40 place-items-center rounded-2xl border border-white/10 bg-white/[0.03] text-zinc-600">
                     <Smartphone :size="30" />
                   </div>
-                  <img v-else :src="qr.qr" class="h-40 w-40 rounded-2xl bg-white p-2" alt="QQ 登录二维码" />
+                  <img v-else :src="qr.qr" class="h-40 w-40 rounded-2xl bg-white p-2" :alt="provider === 'kugou' ? '酷狗音乐登录二维码' : 'QQ 登录二维码'" />
                   <p class="mt-4 text-sm text-zinc-300">
-                    {{ qr ? (provider === 'qishui' ? ({ waiting: '请使用抖音 App 扫码', scanned: '已扫码，请在手机上确认', confirmed: '正在登录…', error: '登录失败', expired: '二维码已失效' } as any) : provider === 'netease' ? ({ waiting: '请使用网易云音乐 App 扫码', scanned: '已扫码，请在手机上确认', confirmed: '正在登录…', error: '登录失败', expired: '二维码已失效' } as any) : qqLoginType === 'wx' ? ({ waiting: '请使用微信扫码', scanned: '已扫码，请在手机上确认', confirmed: '正在登录…', error: '登录失败', expired: '二维码已失效' } as any) : ({ waiting: '请使用手机 QQ 扫码', scanned: '已扫码，请在手机上确认', confirmed: '正在登录…', error: '登录失败', expired: '二维码已失效' } as any))[qr.status] : '点击下方按钮获取二维码' }}
+                    {{ qr ? (provider === 'kugou' ? ({ waiting: '请使用酷狗音乐 App 扫码', scanned: '已扫码，请在酷狗音乐 App 中确认登录', confirmed: '正在登录…', error: '登录失败', expired: '二维码已失效' } as any) : provider === 'qishui' ? ({ waiting: '请使用抖音 App 扫码', scanned: '已扫码，请在手机上确认', confirmed: '正在登录…', error: '登录失败', expired: '二维码已失效' } as any) : provider === 'netease' ? ({ waiting: '请使用网易云音乐 App 扫码', scanned: '已扫码，请在手机上确认', confirmed: '正在登录…', error: '登录失败', expired: '二维码已失效' } as any) : qqLoginType === 'wx' ? ({ waiting: '请使用微信扫码', scanned: '已扫码，请在手机上确认', confirmed: '正在登录…', error: '登录失败', expired: '二维码已失效' } as any) : ({ waiting: '请使用手机 QQ 扫码', scanned: '已扫码，请在手机上确认', confirmed: '正在登录…', error: '登录失败', expired: '二维码已失效' } as any))[qr.status] : '点击下方按钮获取二维码' }}
                   </p>
                   <p class="mt-1 text-xs text-zinc-600">{{ qr?.message || '扫码后账号会自动出现在列表里' }}</p>
                   <button
@@ -341,7 +345,7 @@ async function remove(id: number) {
                 </div>
                 <p class="mt-5 flex items-start gap-2 text-[11px] leading-relaxed text-zinc-600">
                   <ShieldCheck :size="13" class="mt-0.5 shrink-0" />
-                  扫码由{{ provider === 'qq' ? '腾讯' : provider === 'netease' ? '网易云' : '抖音' }}官方登录页完成，我们只保存登录后的 Cookie，并加密存储在本机。
+                  扫码由{{ provider === 'qq' ? '腾讯' : provider === 'netease' ? '网易云' : provider === 'kugou' ? '酷狗' : '抖音' }}官方登录页完成，我们只保存登录后的凭证（Cookie / Token），并加密存储在本机。
                 </p>
               </template>
 

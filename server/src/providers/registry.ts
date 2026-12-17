@@ -169,11 +169,11 @@ export const kugouProvider: Provider = {
   searchArtists: (keyword) => kg.searchArtists(keyword),
   album: (id) => kg.getAlbumDetail(id),
   artist: (id) => kg.getArtistDetail(id),
-  async getUrl(track, quality) {
-    const res = await kg.getUrl(track, quality)
+  async getUrl(track, quality, account) {
+    const res = await kg.getUrl(track, quality, account)
     return res ? { url: res.url, ext: res.ext, quality: res.quality } : null
   },
-  unavailableReason: (track) => kg.unavailableReason(track),
+  unavailableReason: (track, account) => kg.unavailableReason(track, account),
   lyric: (track) => kg.getLyric(track),
   async playlist(id) {
     return kg.getPlaylist(id)
@@ -181,8 +181,8 @@ export const kugouProvider: Provider = {
   async userPlaylists(uid) {
     return kg.getUserPlaylists(uid)
   },
-  async profile() {
-    return { nickname: '酷狗音乐', avatar: '', vip: 0 }
+  async profile(account) {
+    return kg.getProfile(account)
   },
 }
 
