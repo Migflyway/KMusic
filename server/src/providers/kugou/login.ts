@@ -139,6 +139,7 @@ export interface KugouAccountPayload {
   dev?: string
   vip_token?: string
   vip_type?: number
+  is_vip?: number
   nickname?: string
   avatar?: string
   vip?: number
@@ -158,6 +159,7 @@ export function parseKugouPayload(cookie: string): KugouAccountPayload | null {
       dev: p.dev ? String(p.dev) : undefined,
       vip_token: p.vip_token ? String(p.vip_token) : '',
       vip_type: Number(p.vip_type || 0),
+      is_vip: p.is_vip !== undefined ? Number(p.is_vip) : undefined,
       nickname: p.nickname ? String(p.nickname) : undefined,
       avatar: p.avatar ? String(p.avatar) : undefined,
       vip: p.vip !== undefined ? Number(p.vip) : undefined,
@@ -433,6 +435,7 @@ async function callLoginByToken(payload: KugouAccountPayload): Promise<KugouAcco
     userid: String(data.userid || payload.userid),
     vip_token: String(data.vip_token ?? payload.vip_token ?? ''),
     vip_type: Number(data.vip_type ?? payload.vip_type ?? 0),
+    is_vip: data.is_vip !== undefined ? Number(data.is_vip) : payload.is_vip,
   }
   return next
 }
@@ -491,18 +494,27 @@ async function fetchUserInfo(payload: KugouAccountPayload): Promise<KugouProfile
   const d = body?.data || {}
   const nickname = String(d.nickname || d.nick_name || d.user_name || d.username || '').trim()
   const avatar = String(d.pic || d.pic_url || d.avatar || d.headimg || d.img || '').trim()
-  const vipType = Number(d.vip_type ?? d.vipType ?? d.vip ?? 0)
+  // get_my_userinfo 通常不带 vip 字段（svip_level 是历史等级，不代表当前有效会员），
+  // 这里只在接口明确返回时取值，否则留空由 v5/login_by_token 的 is_vip/vip_type 决定
+  const rawVip = d.vip_type ?? d.vipType ?? d.vip ?? d.is_vip
   return {
     nickname: nickname || undefined,
     avatar: avatar || undefined,
-    vip: vipType > 0 ? 1 : 0,
+    vip: rawVip !== undefined ? (Number(rawVip) > 0 ? 1 : 0) : undefined,
   }
+}
+
+function vipFromPayload(payload: KugouAccountPayload): number | undefined {
+  if (payload.is_vip !== undefined || payload.vip_type !== undefined) {
+    return Number(payload.is_vip || 0) > 0 || Number(payload.vip_type || 0) > 0 ? 1 : 0
+  }
+  return payload.vip
 }
 
 function saveAccount(payload: KugouAccountPayload, info: KugouProfileInfo): { accountId: number; nickname: string; avatar: string; vip: number } {
   const nickname = info.nickname || payload.nickname || `酷狗 ${payload.userid}`
   const avatar = info.avatar || payload.avatar || ''
-  const vip = info.vip ?? payload.vip ?? (Number(payload.vip_type || 0) > 0 ? 1 : 0)
+  const vip = info.vip ?? vipFromPayload(payload) ?? 0
   const stored: KugouAccountPayload = { ...payload, nickname, avatar, vip }
   const accountId = upsertAccount('kugou', String(payload.userid), { nickname, avatar, vip }, JSON.stringify(stored))
   return { accountId, nickname, avatar, vip }
@@ -646,7 +658,7 @@ export async function getProfile(account: ProviderAccount): Promise<{ nickname: 
       return {
         nickname: current.nickname || `酷狗 ${current.userid}`,
         avatar: current.avatar || '',
-        vip: current.vip ?? (Number(current.vip_type || 0) > 0 ? 1 : 0),
+        vip: current.vip ?? vipFromPayload(current) ?? 0,
       }
     }
     const first = (infoErr || refreshErr) as Error
@@ -665,7 +677,7 @@ export async function getProfile(account: ProviderAccount): Promise<{ nickname: 
   const merged: KugouProfileInfo = {
     nickname: info?.nickname || current.nickname || `酷狗 ${current.userid}`,
     avatar: info?.avatar || current.avatar || '',
-    vip: info?.vip ?? current.vip ?? (Number(current.vip_type || 0) > 0 ? 1 : 0),
+    vip: info?.vip ?? vipFromPayload(current) ?? current.vip ?? 0,
   }
   saveAccount(current, merged)
   return { nickname: merged.nickname || '', avatar: merged.avatar || '', vip: merged.vip || 0 }
