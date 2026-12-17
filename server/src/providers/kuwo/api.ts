@@ -3,7 +3,8 @@ import { resizeCover } from '../../util/covers.js'
 import type { AlbumDetail, AlbumSummary, ArtistDetail, ArtistSummary, Quality, Track } from '../../types.js'
 
 const SEARCH_BASE = 'https://search.kuwo.cn/r.s'
-const ANTI_BASE = 'http://antiserver.kuwo.cn/anti.s'
+const MOBI_BASE = 'https://mobi.kuwo.cn/mobi.s'
+const MOBI_SOURCE = 'kwplayercar_ar_6.0.0.9_B_jiakong_vh.apk'
 const HEADERS = { Referer: 'https://www.kuwo.cn/', 'User-Agent': UA }
 
 function cleanText(input: unknown): string {
@@ -49,8 +50,8 @@ function mapSong(s: any): Track {
     albumId,
     durationMs: Number(s.DURATION || 0) * 1000,
     cover: coverUrl(s.web_albumpic_short, 500),
-    // 酷我公开 Web/车机接口目前只能拿到 128K MP3，会员曲目仅返回试听片段
-    qualities: ['128'] as Quality[],
+    // 车机通道（mobi.s）可匿名获取 320K MP3 与 FLAC，VIP/付费曲目也能拿到完整文件
+    qualities: ['flac', '320', '128'] as Quality[],
     vipOnly,
     payPlay: payType,
   }
@@ -130,45 +131,7 @@ function rememberFailure(id: string, reason: string) {
   failures.set(id, reason)
 }
 
-async function resolveAntiUrl(rid: string): Promise<string | null> {
-  const urls = [
-    `${ANTI_BASE}?type=convert_url3&br=128kmp3&format=mp3&response=url&rid=MUSIC_${encodeURIComponent(rid)}`,
-    `${ANTI_BASE}?type=convert_url&format=mp3&response=url&rid=MUSIC_${encodeURIComponent(rid)}`,
-  ]
-  for (const url of urls) {
-    for (let attempt = 0; attempt < 2; attempt++) {
-      try {
-        const res = await fetch(url, {
-          headers: HEADERS,
-          redirect: 'manual',
-          signal: AbortSignal.timeout(15_000),
-        })
-        const text = (await res.text()).trim()
-        let found = ''
-        if (text.startsWith('{')) {
-          try {
-            const j = JSON.parse(text)
-            if (Number(j?.code) === 200 && typeof j?.url === 'string') found = j.url
-          } catch {
-            /* 非 JSON */
-          }
-        } else if (/^https?:\/\//i.test(text)) {
-          found = text
-        }
-        if (!found) {
-          const loc = res.headers.get('location') || ''
-          if (/^https?:\/\//i.test(loc)) found = loc
-        }
-        if (found && /^https?:\/\//i.test(found)) return found
-      } catch {
-        await sleep(200 * (attempt + 1))
-      }
-    }
-  }
-  return null
-}
-
-/** 检测返回的地址是否是 VIP 曲目的短试听片段（按文件大小估算，128K 码率） */
+/** 检测返回的地址是否是 VIP 曲目的短试听片段（按文件大小估算，保守按 128K 码率） */
 async function isPreviewClip(url: string, durationMs: number): Promise<boolean> {
   if (durationMs <= 30_000) return false
   try {
@@ -187,23 +150,102 @@ async function isPreviewClip(url: string, durationMs: number): Promise<boolean> 
   }
 }
 
+interface CarCandidate {
+  br: string
+  /** 期望音质 */
+  quality: Quality
+  /** 允许的最低码率（kbps）与格式 */
+  formats: string[]
+  minBitrate?: number
+}
+
+const CAR_CANDIDATES: Record<string, CarCandidate[]> = {
+  flac: [
+    { br: '2000kflac', quality: 'flac', formats: ['flac'], minBitrate: 500 },
+    { br: '320kmp3', quality: '320', formats: ['mp3'], minBitrate: 256 },
+    { br: '128kmp3', quality: '128', formats: ['mp3', 'aac', 'm4a'] },
+  ],
+  '320': [
+    { br: '320kmp3', quality: '320', formats: ['mp3'], minBitrate: 256 },
+    { br: '128kmp3', quality: '128', formats: ['mp3', 'aac', 'm4a'] },
+  ],
+  '128': [{ br: '128kmp3', quality: '128', formats: ['mp3', 'aac', 'm4a'] }],
+}
+
+function ladderFor(quality: Quality): CarCandidate[] {
+  if (quality === 'hires' || quality === 'flac') return CAR_CANDIDATES.flac
+  if (quality === '320') return CAR_CANDIDATES['320']
+  return CAR_CANDIDATES['128']
+}
+
+/**
+ * 酷我车机通道取链：mobi.s convert_url_with_sign 匿名即可返回 CDN 直链。
+ * 必须传 2000kflac（传 flac 可能被降到 48k AAC），按 2000kflac → 320kmp3 → 128kmp3 依次降级。
+ */
+async function carUrl(rid: string, candidate: CarCandidate): Promise<{ url: string; format: string; bitrate: number } | null> {
+  const params = new URLSearchParams({
+    f: 'web',
+    source: MOBI_SOURCE,
+    from: 'PC',
+    type: 'convert_url_with_sign',
+    br: candidate.br,
+    rid,
+    user: `C_APK_guanwang_${Date.now()}`,
+  })
+  let data: any
+  try {
+    data = await getJson<any>(`${MOBI_BASE}?${params.toString()}`, {}, 2)
+  } catch {
+    return null
+  }
+  const d = data?.data
+  const url = typeof d?.url === 'string' && /^https?:\/\//i.test(d.url) ? d.url : ''
+  if (Number(data?.code) !== 200 || !url) return null
+  const format = String(d.format || '').toLowerCase()
+  const bitrate = Number(d.bitrate || 0)
+  if (format && !candidate.formats.includes(format)) return null
+  if (candidate.minBitrate && bitrate && bitrate < candidate.minBitrate) return null
+  return { url, format, bitrate }
+}
+
+function actualQuality(candidate: CarCandidate, format: string, bitrate: number): { quality: Quality; ext: string } {
+  if (format === 'flac' || bitrate >= 1000) return { quality: 'flac', ext: 'flac' }
+  if (format === 'mp3') {
+    if (bitrate >= 256 || candidate.quality === '320') return { quality: '320', ext: 'mp3' }
+    return { quality: '128', ext: 'mp3' }
+  }
+  if (format === 'aac' || format === 'm4a') return { quality: '128', ext: 'm4a' }
+  return candidate.quality === 'flac'
+    ? { quality: 'flac', ext: 'flac' }
+    : candidate.quality === '320'
+      ? { quality: '320', ext: 'mp3' }
+      : { quality: '128', ext: 'mp3' }
+}
+
 export async function getUrl(
   track: Track,
   quality: Quality,
 ): Promise<{ url: string; ext: string; quality?: Quality } | null> {
-  if (quality !== '128') return null
   const id = track.id
-  const url = await resolveAntiUrl(id)
-  if (!url) {
-    rememberFailure(id, '酷我音乐未返回可用播放地址（可能已下架或版权受限）')
-    return null
+  let preview = false
+  for (const candidate of ladderFor(quality)) {
+    const got = await carUrl(id, candidate)
+    if (!got) continue
+    if (await isPreviewClip(got.url, track.durationMs)) {
+      preview = true
+      continue
+    }
+    failures.delete(id)
+    const actual = actualQuality(candidate, got.format, got.bitrate)
+    return { url: got.url, ext: actual.ext, quality: actual.quality }
   }
-  if (await isPreviewClip(url, track.durationMs)) {
-    rememberFailure(id, '该歌曲在酷我音乐需 VIP/付费购买，公开接口仅提供试听片段')
-    return null
-  }
-  failures.delete(id)
-  return { url, ext: 'mp3', quality: '128' }
+  rememberFailure(
+    id,
+    preview
+      ? '该歌曲在酷我音乐仅返回试听片段（可能受版权/付费限制）'
+      : '酷我音乐未返回可用播放地址（可能已下架或版权受限）',
+  )
+  return null
 }
 
 export async function unavailableReason(track: Track): Promise<string | null> {
