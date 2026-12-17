@@ -136,6 +136,7 @@ export interface KugouAccountPayload {
   dfid: string
   mid: string
   guid: string
+  dev?: string
   vip_token?: string
   vip_type?: number
   nickname?: string
@@ -154,6 +155,7 @@ export function parseKugouPayload(cookie: string): KugouAccountPayload | null {
       dfid: String(p.dfid || ''),
       mid: String(p.mid || ''),
       guid: String(p.guid || ''),
+      dev: p.dev ? String(p.dev) : undefined,
       vip_token: p.vip_token ? String(p.vip_token) : '',
       vip_type: Number(p.vip_type || 0),
       nickname: p.nickname ? String(p.nickname) : undefined,
@@ -265,6 +267,7 @@ interface KugouQrSession extends KugouQrPublic {
   dfid: string
   mid: string
   guid: string
+  dev: string
   createdAt: number
   polling: boolean
 }
@@ -341,6 +344,7 @@ export async function createQrSession(): Promise<KugouQrPublic> {
     dfid,
     mid,
     guid,
+    dev: randomString(10).toUpperCase(),
     createdAt: Date.now(),
     polling: false,
     message: '请使用酷狗音乐 App 扫码',
@@ -521,17 +525,19 @@ export async function pollQrSession(id: string): Promise<KugouQrPublic> {
   s.polling = true
   try {
     const clienttime = Math.floor(Date.now() / 1000)
+    // 注意：出码（/v2/qrcode）用 appid=1001，但轮询查询登录结果必须用 APPID（1005），
+    // 否则签发的 token 会绑定到 1001，后续 v5/login_by_token 与网关取链都会返回 20018（平台不匹配）
     const params: Record<string, unknown> = {
       dfid: s.dfid,
       mid: s.mid,
       uuid: '-',
-      appid: 1001,
+      appid: APPID,
       clientver: CLIENTVER,
       clienttime,
       plat: 4,
       srcappid: SRCAPPID,
       qrcode: s.qrcode,
-      dev: s.guid,
+      dev: s.dev,
     }
     params.signature = signWeb(params)
     const res = await fetch(`https://login-user.kugou.com/v2/get_userinfo_qrcode?${qs(params)}`, {
@@ -565,6 +571,7 @@ export async function pollQrSession(id: string): Promise<KugouQrPublic> {
         dfid: s.dfid,
         mid: s.mid,
         guid: s.guid,
+        dev: s.dev,
         vip_token: String(d.vip_token || ''),
         vip_type: Number(d.vip_type || 0),
       }
