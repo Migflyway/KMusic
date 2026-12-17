@@ -12,7 +12,7 @@ export function registerSearchRoutes(app: FastifyInstance) {
     const sources = (query.sources || 'qq,netease')
       .split(',')
       .map((s) => s.trim())
-      .filter((s) => ['qq', 'netease', 'qishui', 'apple'].includes(s))
+      .filter((s) => ['qq', 'netease', 'qishui', 'apple', 'kugou', 'kuwo'].includes(s))
     const settings = getSettings()
     const errors: { provider: string; message: string }[] = []
     const groups = await Promise.all(

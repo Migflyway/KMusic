@@ -586,6 +586,8 @@ async function processTask(task: TaskRow) {
     qq: 'https://y.qq.com/',
     netease: 'https://music.163.com/',
     qishui: 'https://www.douyin.com/',
+    kugou: 'https://www.kugou.com/',
+    kuwo: 'https://www.kuwo.cn/',
   }
 
   // 音质从高到低逐个尝试：高音质没权限/不存在时自动降级，试听片段也继续降级

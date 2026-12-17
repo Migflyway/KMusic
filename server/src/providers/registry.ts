@@ -15,6 +15,8 @@ import {
 import * as ne from './netease/api.js'
 import * as qs from './qishui/api.js'
 import * as ap from './apple/api.js'
+import * as kg from './kugou/api.js'
+import * as kw from './kuwo/api.js'
 import type { AlbumDetail, AlbumSummary, ArtistDetail, ArtistSummary, Quality, Track } from '../types.js'
 
 export interface ProviderAccount {
@@ -158,11 +160,65 @@ export const appleProvider: Provider = {
   },
 }
 
+export const kugouProvider: Provider = {
+  id: 'kugou',
+  name: '酷狗音乐',
+  color: '#2b8cff',
+  search: (keyword, page) => kg.search(keyword, page),
+  searchAlbums: (keyword) => kg.searchAlbums(keyword),
+  searchArtists: (keyword) => kg.searchArtists(keyword),
+  album: (id) => kg.getAlbumDetail(id),
+  artist: (id) => kg.getArtistDetail(id),
+  async getUrl(track, quality) {
+    const res = await kg.getUrl(track, quality)
+    return res ? { url: res.url, ext: res.ext, quality: res.quality } : null
+  },
+  unavailableReason: (track) => kg.unavailableReason(track),
+  lyric: (track) => kg.getLyric(track),
+  async playlist(id) {
+    return kg.getPlaylist(id)
+  },
+  async userPlaylists(uid) {
+    return kg.getUserPlaylists(uid)
+  },
+  async profile() {
+    return { nickname: '酷狗音乐', avatar: '', vip: 0 }
+  },
+}
+
+export const kuwoProvider: Provider = {
+  id: 'kuwo',
+  name: '酷我音乐',
+  color: '#ff8a00',
+  search: (keyword, page) => kw.searchSongs(keyword, page),
+  searchAlbums: (keyword) => kw.searchAlbums(keyword),
+  searchArtists: (keyword) => kw.searchArtists(keyword),
+  album: (id) => kw.getAlbumDetail(id),
+  artist: (id) => kw.getArtistDetail(id),
+  async getUrl(track, quality) {
+    const res = await kw.getUrl(track, quality)
+    return res ? { url: res.url, ext: res.ext, quality: res.quality } : null
+  },
+  unavailableReason: (track) => kw.unavailableReason(track),
+  lyric: (track) => kw.getLyric(track),
+  async playlist(id) {
+    return kw.getPlaylist(id)
+  },
+  async userPlaylists(uid) {
+    return kw.getUserPlaylists(uid)
+  },
+  async profile() {
+    return { nickname: '酷我音乐', avatar: '', vip: 0 }
+  },
+}
+
 export const providers: Record<string, Provider> = {
   qq: qqProvider,
   netease: neteaseProvider,
   qishui: qishuiProvider,
   apple: appleProvider,
+  kugou: kugouProvider,
+  kuwo: kuwoProvider,
 }
 
 export function getProvider(id: string): Provider {

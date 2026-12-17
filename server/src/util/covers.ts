@@ -6,6 +6,10 @@ export function resizeCover(url: string, size: number): string {
     return `${base}?param=${size}y${size}`
   }
   url = url.replace(/T00[12]R\d+x\d+M000/, (m) => m.replace(/R\d+x\d+/, `R${size}x${size}`))
+  // 酷狗：https://imge.kugou.com/stdmusic/{size}/...
+  if (url.includes('kugou.com/stdmusic/')) return url.replace(/\/stdmusic\/\d+\//, `/stdmusic/${size}/`)
+  // 酷我：https://img1.kuwo.cn/star/albumcover/{size}/...
+  if (url.includes('/star/albumcover/')) return url.replace(/\/star\/albumcover\/\d+\//, `/star/albumcover/${size}/`)
   // 汽水/抖音图：~tplv-xxx-resize:800:800.jpeg
   return url.replace(/(~tplv-[^/]+?-resize:)\d+:\d+/, (_, p) => `${p}${size}:${size}`)
 }
