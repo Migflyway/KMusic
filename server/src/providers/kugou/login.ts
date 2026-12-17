@@ -1,6 +1,6 @@
 import crypto from 'node:crypto'
 import { upsertAccount } from '../../accountStore.js'
-import { UA } from '../../util/http.js'
+import { sleep, UA } from '../../util/http.js'
 import type { ProviderAccount } from '../registry.js'
 
 const APPID = 1005
@@ -241,7 +241,10 @@ async function registerDevice(guid: string, mid: string): Promise<string> {
   }
   const dfid = body?.data?.dfid
   if (body?.status !== 1 || !dfid) {
-    throw new Error(`酷狗设备注册失败${body?.error_code ? `（${body.error_code}）` : ''}`)
+    const detail = String(body?.msg || body?.message || body?.error || '').trim()
+    throw new Error(
+      `酷狗设备注册失败${body?.error_code ? `（${body.error_code}${detail ? ` ${detail}` : ''}）` : detail ? `（${detail}）` : ''}`,
+    )
   }
   return String(dfid)
 }
@@ -284,7 +287,19 @@ function toPublic(s: KugouQrSession): KugouQrPublic {
 export async function createQrSession(): Promise<KugouQrPublic> {
   const guid = crypto.randomUUID()
   const mid = BigInt('0x' + md5(guid)).toString()
-  const dfid = await registerDevice(guid, mid)
+  // 设备注册接口偶发限流/失败，重试几次再放弃
+  let dfid = ''
+  let lastErr: unknown
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      dfid = await registerDevice(guid, mid)
+      break
+    } catch (err) {
+      lastErr = err
+      if (attempt < 2) await sleep(600 * (attempt + 1))
+    }
+  }
+  if (!dfid) throw lastErr instanceof Error ? lastErr : new Error('酷狗设备注册失败')
 
   const clienttime = Math.floor(Date.now() / 1000)
   const params: Record<string, unknown> = {
