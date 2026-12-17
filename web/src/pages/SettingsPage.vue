@@ -239,6 +239,7 @@ onMounted(async () => {
             </div>
             <Toggle v-model="form.fallback" class="mt-3" label="自动降级兜底" desc="无损不可用时依次尝试 320K / 128K" />
             <p class="mt-3 text-[10px] leading-relaxed text-zinc-600">Hi-Res 需 SVIP 且曲目支持；实际可用音质取决于会员等级与单曲授权，失败会自动降级。</p>
+            <p class="mt-1 text-[10px] leading-relaxed text-zinc-600">酷狗音乐公开接口支持 FLAC / 320K / 128K；酷我音乐公开接口仅提供 128K（会员曲目仅能拿到试听片段，需改用其他平台）。</p>
           </section>
 
           <section class="k-card rise p-5">
@@ -289,7 +290,7 @@ onMounted(async () => {
               <Toggle v-model="form.appleDualDownload" label="无损 + 全景声双下" desc="同一首同时有 ALAC 与 Atmos 时两版都下，分别落各自目录" />
               <Toggle v-model="form.appleConvertFlac" label="无损转 FLAC 文件" desc="ALAC 装在同 .m4a 容器里的无损；开启后无损那版再转成 .flac（全景声不转）" />
               <Toggle v-model="form.appleFlacCompat" label="FLAC 兼容模式（16bit / 44.1kHz）" desc="Apple 无损转 FLAC 时降为 CD 规格，避免 24bit 高规格 FLAC 在飞牛等播放器上无法播放；关闭则保留原始位深/采样率" />
-              <Toggle v-model="form.appleFallback" label="版权歌回退到 Apple Music" desc="QQ/网易云/汽水无可用音源时，按歌名+艺人+时长严格匹配 Apple Music 无损并转 FLAC" />
+              <Toggle v-model="form.appleFallback" label="版权歌回退到 Apple Music" desc="QQ/网易云/汽水/酷狗/酷我无可用音源时，按歌名+艺人+时长严格匹配 Apple Music 无损并转 FLAC" />
               <div class="grid gap-2 sm:grid-cols-2">
                 <Toggle v-model="form.appleEmbedLyric" label="内嵌歌词" />
                 <Toggle v-model="form.appleSaveLrc" label="另存 .lrc 文件" />

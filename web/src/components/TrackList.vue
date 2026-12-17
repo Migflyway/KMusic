@@ -16,6 +16,21 @@ const toast = useToast()
 const busy = reactive<Record<string, boolean>>({})
 const choices = reactive<Record<string, Quality>>({})
 
+const PROVIDER_META: Record<string, { label: string; cls: string }> = {
+  qq: { label: 'QQ', cls: 'bg-emerald-400/10 text-emerald-300' },
+  netease: { label: '网易云', cls: 'bg-rose-400/10 text-rose-300' },
+  apple: { label: 'Apple', cls: 'bg-red-400/10 text-red-300' },
+  qishui: { label: '汽水', cls: 'bg-sky-400/10 text-sky-300' },
+  kugou: { label: '酷狗', cls: 'bg-blue-400/10 text-blue-300' },
+  kuwo: { label: '酷我', cls: 'bg-orange-400/10 text-orange-300' },
+}
+function providerLabel(id: string) {
+  return PROVIDER_META[id]?.label || id
+}
+function providerClass(id: string) {
+  return PROVIDER_META[id]?.cls || 'bg-sky-400/10 text-sky-300'
+}
+
 // 已下载判定：库里已有 或 本应用已成功下过
 const downloaded = ref<Set<string>>(new Set())
 const keyOf = (t: Track) => `${t.provider}:${t.id}`
@@ -116,9 +131,9 @@ async function download(track: Track, force = false) {
           <h3 class="truncate text-sm font-medium text-zinc-100">{{ track.title }}</h3>
           <span
             class="shrink-0 rounded-md px-1.5 py-0.5 text-[10px] font-semibold"
-            :class="track.provider === 'netease' ? 'bg-rose-400/10 text-rose-300' : track.provider === 'qq' ? 'bg-emerald-400/10 text-emerald-300' : track.provider === 'apple' ? 'bg-red-400/10 text-red-300' : 'bg-sky-400/10 text-sky-300'"
+            :class="providerClass(track.provider)"
           >
-            {{ track.provider === 'netease' ? '网易云' : track.provider === 'qq' ? 'QQ' : track.provider === 'apple' ? 'Apple' : '汽水' }}
+            {{ providerLabel(track.provider) }}
           </span>
           <span v-if="track.qualities.includes('hires')" class="shrink-0 rounded-md bg-sky-400/10 px-1.5 py-0.5 text-[10px] font-semibold text-sky-300">Hi-Res</span>
           <span v-if="track.qualities.includes('flac')" class="shrink-0 rounded-md bg-emerald-400/10 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-300">FLAC</span>

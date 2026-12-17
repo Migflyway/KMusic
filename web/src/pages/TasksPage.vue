@@ -36,6 +36,18 @@ const filters = [
 
 const activeStatuses = ['queued', 'resolving', 'downloading', 'verifying', 'tagging']
 
+const PROVIDER_LABELS: Record<string, string> = {
+  qq: 'QQ',
+  netease: '网易云',
+  apple: 'Apple Music',
+  qishui: '汽水',
+  kugou: '酷狗',
+  kuwo: '酷我',
+}
+function providerLabel(id: string) {
+  return PROVIDER_LABELS[id] || id
+}
+
 const list = computed(() => {
   const rows = store.tasks
   if (filter.value === 'active') return rows.filter((t) => activeStatuses.includes(t.status))
@@ -216,6 +228,9 @@ onUnmounted(() => store.stopPolling())
           <div class="min-w-0 flex-1">
             <div class="flex items-center gap-2">
               <h3 class="truncate text-sm font-medium text-zinc-100">{{ task.title }}</h3>
+              <span class="shrink-0 rounded-md bg-white/[0.06] px-1.5 py-0.5 text-[10px] text-zinc-400">
+                {{ providerLabel(task.provider) }}
+              </span>
               <span class="shrink-0 rounded-md bg-white/[0.06] px-1.5 py-0.5 text-[10px] text-zinc-400">
                 {{ task.quality ? QUALITY_LABEL[task.quality as Quality] : '自动' }}
               </span>

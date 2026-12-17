@@ -26,8 +26,9 @@ const route = useRoute()
 
 type Tab = 'song' | 'album' | 'artist'
 const tab = ref<Tab>('song')
-const provider = ref<'all' | 'qq' | 'netease' | 'qishui' | 'apple'>('all')
-const platformFilter = ref<'all' | 'qq' | 'netease' | 'qishui' | 'apple'>('all')
+type SourceId = 'all' | 'qq' | 'netease' | 'qishui' | 'apple' | 'kugou' | 'kuwo'
+const provider = ref<SourceId>('all')
+const platformFilter = ref<SourceId>('all')
 const tabs: { key: Tab; label: string; icon: any }[] = [
   { key: 'song', label: '单曲', icon: Music2 },
   { key: 'album', label: '专辑', icon: Disc3 },
@@ -65,7 +66,7 @@ async function runSearch(word?: string, nextPage = 1) {
   searched.value = true
   try {
     if (provider.value === 'all') {
-      const sources = ['qq', 'netease', 'qishui']
+      const sources = ['qq', 'netease', 'qishui', 'kugou', 'kuwo']
       if (app.accounts.some((a) => a.provider === 'apple')) sources.push('apple')
       const data = await api<any>(`/search/all?q=${encodeURIComponent(q)}&sources=${sources.join(',')}`)
       tracks.value = data.tracks || []
@@ -88,14 +89,14 @@ async function runSearch(word?: string, nextPage = 1) {
   }
 }
 
-function switchProvider(next: 'all' | 'qq' | 'netease' | 'qishui' | 'apple') {
+function switchProvider(next: SourceId) {
   if (provider.value === next) return
   provider.value = next
   platformFilter.value = 'all'
   tracks.value = []
   albums.value = []
   artists.value = []
-  if (next === 'all' || next === 'qishui' || next === 'apple') tab.value = 'song'
+  if (next === 'all' || next === 'qishui' || next === 'apple' || next === 'kuwo') tab.value = 'song'
   if (keyword.value) runSearch()
 }
 
@@ -107,7 +108,7 @@ function openArtist(id: string) {
 }
 
 function isTabDisabled(key: Tab): boolean {
-  if (provider.value === 'all' || provider.value === 'qishui') return key !== 'song'
+  if (provider.value === 'all' || provider.value === 'qishui' || provider.value === 'kuwo') return key !== 'song'
   return false
 }
 
@@ -186,7 +187,7 @@ onMounted(() => {
       <div class="mt-3 flex flex-wrap items-center gap-2">
         <div class="flex rounded-xl border border-white/[0.07] bg-white/[0.03] p-1">
           <button
-            v-for="p in ([{ id: 'all', label: '全部' }, { id: 'qq', label: 'QQ音乐' }, { id: 'netease', label: '网易云' }, { id: 'qishui', label: '汽水' }, { id: 'apple', label: 'Apple Music' }] as const)"
+            v-for="p in ([{ id: 'all', label: '全部' }, { id: 'qq', label: 'QQ音乐' }, { id: 'netease', label: '网易云' }, { id: 'qishui', label: '汽水' }, { id: 'apple', label: 'Apple Music' }, { id: 'kugou', label: '酷狗' }, { id: 'kuwo', label: '酷我' }] as const)"
             :key="p.id"
             class="rounded-lg px-2.5 py-1.5 text-xs transition"
             :class="provider === p.id ? 'bg-violet-500/20 text-violet-100' : 'text-zinc-500 hover:text-zinc-300'"
@@ -210,7 +211,7 @@ onMounted(() => {
         </div>
         <div v-if="provider === 'all'" class="flex rounded-xl border border-white/[0.07] bg-white/[0.03] p-1">
           <button
-            v-for="p in ([{ id: 'all', label: '全部平台' }, { id: 'qq', label: 'QQ' }, { id: 'netease', label: '网易云' }, { id: 'qishui', label: '汽水' }, { id: 'apple', label: 'Apple Music' }] as const)"
+            v-for="p in ([{ id: 'all', label: '全部平台' }, { id: 'qq', label: 'QQ' }, { id: 'netease', label: '网易云' }, { id: 'qishui', label: '汽水' }, { id: 'apple', label: 'Apple Music' }, { id: 'kugou', label: '酷狗' }, { id: 'kuwo', label: '酷我' }] as const)"
             :key="p.id"
             class="rounded-lg px-2.5 py-1.5 text-xs transition"
             :class="platformFilter === p.id ? 'bg-white/[0.09] text-white' : 'text-zinc-500 hover:text-zinc-300'"
