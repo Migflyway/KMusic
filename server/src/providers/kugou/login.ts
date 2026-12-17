@@ -443,15 +443,6 @@ interface KugouProfileInfo {
   vip?: number
 }
 
-function isAuthFailure(err: unknown): boolean {
-  const e = err as KugouError
-  if (!e) return false
-  if (e.code === 20017 || e.code === 20018) return true
-  if (e.code === 20001) return true
-  if (e.code === 20010) return false
-  return /token|登录|login|未登录|过期|20017/i.test(e.message || '')
-}
-
 async function fetchUserInfo(payload: KugouAccountPayload): Promise<KugouProfileInfo> {
   const clienttime = Date.now()
   const p = rsaRawZeroPadded({ clienttime, token: payload.token }).toUpperCase()
@@ -606,11 +597,26 @@ export async function pollQrSession(id: string): Promise<KugouQrPublic> {
   return toPublic(s)
 }
 
+/** 判断一个上游错误是否明确表示登录态失效（20017=未登录/20018=平台或 token 不匹配/20001） */
+function isAuthFailure(err: unknown): boolean {
+  const e = err as KugouError
+  if (!e) return false
+  if (e.code === 20017 || e.code === 20018 || e.code === 20001) return true
+  if (e.code === 20010 || e.code === 20006) return false
+  return /token|登录|login|未登录|过期|20017/i.test(e.message || '')
+}
+
+function isNetworkError(err: unknown): boolean {
+  const e = err as Error
+  return !!e && /返回异常|timeout|fetch failed|abort|network|ECONN|ENOTFOUND/i.test(e.message || '')
+}
+
 /** 校验登录态并尽量刷新 token；供账号检测/定时保活/registry.profile 使用 */
 export async function getProfile(account: ProviderAccount): Promise<{ nickname: string; avatar: string; vip: number }> {
   const payload = parseKugouPayload(account.cookie)
   if (!payload) throw new Error('酷狗音乐登录态无效，请重新扫码登录')
   let current = payload
+
   let info: KugouProfileInfo | null = null
   let infoErr: unknown = null
   try {
@@ -618,30 +624,44 @@ export async function getProfile(account: ProviderAccount): Promise<{ nickname: 
   } catch (err) {
     infoErr = err
   }
-  // 尽量刷新 token（失败不直接判定失效，除非用户信息接口明确提示登录失效）
+
+  // 刷新 token 成功本身也说明登录态有效（v5/login_by_token），并可顺带延长有效期
+  let refreshOk = false
+  let refreshErr: unknown = null
   try {
     const refreshed = await callLoginByToken(current)
-    if (refreshed.token) current = { ...current, ...refreshed }
+    if (refreshed.token) {
+      current = { ...current, ...refreshed }
+      refreshOk = true
+    }
   } catch (err) {
-    if (!info && isAuthFailure(infoErr)) throw new Error('酷狗音乐登录态已失效，请重新扫码登录')
-    if (!info && err && isAuthFailure(err)) throw new Error('酷狗音乐登录态已失效，请重新扫码登录')
+    refreshErr = err
   }
-  if (!info && isAuthFailure(infoErr)) {
+
+  if (!info && !refreshOk) {
+    const errs = [infoErr, refreshErr]
+    if (errs.some((e) => isAuthFailure(e))) throw new Error('酷狗音乐登录态已失效，请重新扫码登录')
+    if (errs.some((e) => isNetworkError(e))) {
+      // 网络抖动：保留已有登录态，不刷新资料
+      return {
+        nickname: current.nickname || `酷狗 ${current.userid}`,
+        avatar: current.avatar || '',
+        vip: current.vip ?? (Number(current.vip_type || 0) > 0 ? 1 : 0),
+      }
+    }
+    const first = (infoErr || refreshErr) as Error
+    throw new Error(`酷狗音乐登录态校验失败：${first?.message || '未知错误'}`)
+  }
+
+  // 刷新后如果之前资料没拿到，用新 token 再试一次
+  if (!info && refreshOk) {
     try {
       info = await fetchUserInfo(current)
     } catch {
-      throw new Error('酷狗音乐登录态已失效，请重新扫码登录')
+      /* 资料拿不到不影响登录态有效 */
     }
   }
-  if (!info && infoErr && !isAuthFailure(infoErr)) {
-    const e = infoErr as Error
-    if (/返回异常|timeout|fetch failed|abort/i.test(e?.message || '')) {
-      // 网络抖动时保留已有登录态
-      info = { nickname: current.nickname, avatar: current.avatar, vip: current.vip }
-    } else {
-      throw infoErr
-    }
-  }
+
   const merged: KugouProfileInfo = {
     nickname: info?.nickname || current.nickname || `酷狗 ${current.userid}`,
     avatar: info?.avatar || current.avatar || '',
