@@ -7,13 +7,16 @@ import type { AlbumDetail, AlbumSummary, ArtistDetail, ArtistSummary, Quality, T
  *
  * 用的是酷我自家对外的 web / h5 接口（非官方，随时可能变）：
  * - 搜索/歌手/专辑：search.kuwo.cn 的 r.s 接口，返回单引号包裹的类 JSON 文本，需要先归一化
- * - 取播放直链：antiserver.kuwo.cn/anti.s，匿名可用，直接返回 CDN 直链
+ * - 取播放直链：优先走酷我车机通道 mobi.kuwo.cn/mobi.s（convert_url_with_sign，匿名可用，
+ *   可拿 2000kflac/320kmp3/128kmp3，VIP 曲目也可拿到完整文件）；失败再退回 antiserver.kuwo.cn/anti.s
  * - 歌词：m.kuwo.cn/newh5/singles/songinfoandlrc，必须带 Referer 否则 301
  *
  * 注意：酷我返回的字段是「全大写 + 下划线」风格，且字符串里带 &nbsp; 实体，统一在 mapSong 里清洗。
  */
 
 const SEARCH_BASE = 'http://search.kuwo.cn/r.s'
+const MOBI_BASE = 'https://mobi.kuwo.cn/mobi.s'
+const MOBI_SOURCE = 'kwplayercar_ar_6.0.0.9_B_jiakong_vh.apk'
 const H5_HEADERS = {
   'User-Agent': 'Mozilla/5.0 (Linux; Android 11) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120 Mobile Safari/537.36',
   Referer: 'http://m.kuwo.cn/',
@@ -67,22 +70,6 @@ function artistPic(raw: string, size = 300): string {
   return resizeCover(`https://img2.kuwo.cn/star/artist/${path}`, size)
 }
 
-/** 从 MINFO / N_MINFO 里解析可用音质，形如 level:p,bitrate:320,format:mp3 */
-function parseQualities(minfo: string): Quality[] {
-  const s = String(minfo || '')
-  const out = new Set<Quality>()
-  const bitrates: number[] = []
-  for (const seg of s.split(';')) {
-    const m = /bitrate:(\d+)/i.exec(seg)
-    if (m) bitrates.push(Number(m[1]))
-    if (/format:flac|format:zp/i.test(seg)) out.add('flac')
-  }
-  if (bitrates.some((b) => b >= 320)) out.add('320')
-  out.add('128')
-  // 酷我对外接口拿不到 Hi-Res，避免虚假宣传
-  return (['flac', '320', '128'] as Quality[]).filter((q) => out.has(q))
-}
-
 function mapSong(item: any): Track {
   const rid = String(item?.DC_TARGETID || item?.MUSICRID || '').replace(/^MUSIC_/i, '')
   const title = decodeEntities(item?.SONGNAME || item?.NAME || '')
@@ -105,7 +92,8 @@ function mapSong(item: any): Track {
       artistPic(item?.web_artistpic_short || ''),
     trackNo: Number(item?.TRACK || 0) || undefined,
     year: String(item?.RELEASEDATE || '').slice(0, 4) || undefined,
-    qualities: parseQualities(item?.N_MINFO || item?.MINFO || ''),
+    // 车机通道可匿名获取 320K MP3 与 FLAC（VIP/付费曲目也可拿到完整文件）
+    qualities: ['flac', '320', '128'] as Quality[],
     vipOnly: String(item?.PAY || '0') !== '0',
   }
 }
@@ -220,6 +208,109 @@ export async function getArtistDetail(id: string): Promise<ArtistDetail> {
   return { id, name: name || '未知歌手', avatar, songs, albums: [] }
 }
 
+interface CarCandidate {
+  br: string
+  /** 期望音质 */
+  quality: Quality
+  /** 允许的格式与最低码率（用于过滤被降级的 48k AAC 等） */
+  formats: string[]
+  minBitrate?: number
+}
+
+const CAR_CANDIDATES: Record<string, CarCandidate[]> = {
+  flac: [
+    { br: '2000kflac', quality: 'flac', formats: ['flac'], minBitrate: 500 },
+    { br: '320kmp3', quality: '320', formats: ['mp3'], minBitrate: 256 },
+    { br: '128kmp3', quality: '128', formats: ['mp3', 'aac', 'm4a'], minBitrate: 96 },
+  ],
+  '320': [
+    { br: '320kmp3', quality: '320', formats: ['mp3'], minBitrate: 256 },
+    { br: '128kmp3', quality: '128', formats: ['mp3', 'aac', 'm4a'], minBitrate: 96 },
+  ],
+  '128': [{ br: '128kmp3', quality: '128', formats: ['mp3', 'aac', 'm4a'], minBitrate: 96 }],
+}
+
+function carLadderFor(quality: Quality): CarCandidate[] {
+  if (quality === 'hires' || quality === 'flac') return CAR_CANDIDATES.flac
+  if (quality === '320') return CAR_CANDIDATES['320']
+  return CAR_CANDIDATES['128']
+}
+
+/** 酷我车机通道取链：convert_url_with_sign 匿名即可返回 CDN 直链 */
+async function carUrl(rid: string, candidate: CarCandidate): Promise<{ url: string; format: string; bitrate: number } | null> {
+  const params = new URLSearchParams({
+    f: 'web',
+    source: MOBI_SOURCE,
+    from: 'PC',
+    type: 'convert_url_with_sign',
+    br: candidate.br,
+    rid,
+    user: `C_APK_guanwang_${Date.now()}`,
+  })
+  let data: any
+  try {
+    const res = await fetch(`${MOBI_BASE}?${params.toString()}`, {
+      headers: { 'User-Agent': UA, Referer: 'https://www.kuwo.cn/' },
+      signal: AbortSignal.timeout(20_000),
+    })
+    if (!res.ok) return null
+    data = JSON.parse(await res.text())
+  } catch {
+    return null
+  }
+  const d = data?.data
+  const url = typeof d?.url === 'string' && /^https?:\/\//i.test(d.url) ? d.url : ''
+  if (Number(data?.code) !== 200 || !url) return null
+  const format = String(d.format || '').toLowerCase()
+  const bitrate = Number(d.bitrate || 0)
+  if (format && !candidate.formats.includes(format)) return null
+  if (candidate.minBitrate && bitrate && bitrate < candidate.minBitrate) return null
+  return { url, format, bitrate }
+}
+
+function actualQuality(candidate: CarCandidate, format: string, bitrate: number): { quality: Quality; ext: string } {
+  if (format === 'flac' || bitrate >= 1000) return { quality: 'flac', ext: 'flac' }
+  if (format === 'mp3') {
+    if (bitrate >= 256 || candidate.quality === '320') return { quality: '320', ext: 'mp3' }
+    return { quality: '128', ext: 'mp3' }
+  }
+  if (format === 'aac' || format === 'm4a') return { quality: '128', ext: 'm4a' }
+  return candidate.quality === 'flac'
+    ? { quality: 'flac', ext: 'flac' }
+    : candidate.quality === '320'
+      ? { quality: '320', ext: 'mp3' }
+      : { quality: '128', ext: 'mp3' }
+}
+
+/** 最近一次取链失败的原因（VIP/试听片段/下架等），供 unavailableReason 使用 */
+const failures = new Map<string, string>()
+function rememberFailure(id: string, reason: string) {
+  if (!failures.has(id) && failures.size >= 200) {
+    const oldest = failures.keys().next().value
+    if (oldest) failures.delete(oldest)
+  }
+  failures.set(id, reason)
+}
+
+/** 检测返回的地址是否是 VIP 曲目的短试听片段（按文件大小估算，保守按 128K 码率） */
+async function isPreviewClip(url: string, durationMs: number): Promise<boolean> {
+  if (durationMs <= 30_000) return false
+  try {
+    const res = await fetch(url, {
+      method: 'HEAD',
+      headers: { 'User-Agent': UA, Referer: 'https://www.kuwo.cn/' },
+      signal: AbortSignal.timeout(10_000),
+    })
+    if (!res.ok) return false
+    const len = Number(res.headers.get('content-length') || 0)
+    if (!len) return false
+    const expected = (durationMs / 1000) * (128_000 / 8)
+    return len < expected * 0.6
+  } catch {
+    return false
+  }
+}
+
 const TONE: Record<Quality, string[]> = {
   hires: ['flac', 'mp3'],
   flac: ['flac', 'mp3'],
@@ -228,12 +319,8 @@ const TONE: Record<Quality, string[]> = {
 }
 const FORMAT_BY_TONE: Record<string, string> = { flac: 'flac', mp3: 'mp3' }
 
-/**
- * 取播放直链。antiserver 匿名可用：
- *   http://antiserver.kuwo.cn/anti.s?type=convert_url&format=flac|mp3&response=url&rid=MUSIC_<id>
- * 返回纯文本直链（非 JSON）。拿不到时返回 null，由上层按音质降级。
- */
-export async function getUrl(id: string, quality: Quality) {
+/** antiserver 兜底取链（仅在车机通道全部失败时使用） */
+async function antiserverUrl(id: string, quality: Quality) {
   const rid = `MUSIC_${String(id).replace(/^MUSIC_/i, '')}`
   for (const fmt of TONE[quality] || ['mp3']) {
     const url = `http://antiserver.kuwo.cn/anti.s?type=convert_url&format=${fmt}&response=url&rid=${rid}`
@@ -243,13 +330,49 @@ export async function getUrl(id: string, quality: Quality) {
       const text = (await res.text()).trim()
       if (!/^https?:\/\//i.test(text)) continue
       const ext = FORMAT_BY_TONE[fmt] || 'mp3'
-      const actual: Quality = ext === 'flac' ? 'flac' : quality === 'hires' ? '320' : quality
+      const actual: Quality = ext === 'flac' ? 'flac' : quality === 'hires' || quality === 'flac' ? '320' : quality
       return { url: text, ext, quality: actual }
     } catch {
       continue
     }
   }
   return null
+}
+
+/**
+ * 取播放直链：优先酷我车机通道（2000kflac → 320kmp3 → 128kmp3，过滤 48k AAC 降级），
+ * 全部失败再退回 antiserver；拿不到返回 null，由上层提示。
+ */
+export async function getUrl(id: string, quality: Quality, durationMs = 0) {
+  const cleanId = String(id).replace(/^MUSIC_/i, '')
+  let preview = false
+  for (const candidate of carLadderFor(quality)) {
+    const got = await carUrl(cleanId, candidate)
+    if (!got) continue
+    if (await isPreviewClip(got.url, durationMs)) {
+      preview = true
+      continue
+    }
+    failures.delete(cleanId)
+    const actual = actualQuality(candidate, got.format, got.bitrate)
+    return { url: got.url, ext: actual.ext, quality: actual.quality }
+  }
+  const fallback = await antiserverUrl(cleanId, quality)
+  if (fallback) {
+    failures.delete(cleanId)
+    return fallback
+  }
+  rememberFailure(
+    cleanId,
+    preview
+      ? '该歌曲在酷我音乐仅返回试听片段（可能受版权/付费限制）'
+      : '酷我音乐未返回可用播放地址（可能已下架或版权受限）',
+  )
+  return null
+}
+
+export async function unavailableReason(id: string): Promise<string | null> {
+  return failures.get(String(id).replace(/^MUSIC_/i, '')) || '该歌曲在酷我音乐未返回可用播放地址（可能已下架或版权受限）'
 }
 
 /**

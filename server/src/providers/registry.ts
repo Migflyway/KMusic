@@ -173,9 +173,10 @@ export const kuwoProvider: Provider = {
   album: (id) => kw.getAlbumDetail(id),
   artist: (id) => kw.getArtistDetail(id),
   async getUrl(track, quality) {
-    const res = await kw.getUrl(track.id, quality)
+    const res = await kw.getUrl(track.id, quality, track.durationMs)
     return res ? { url: res.url, ext: res.ext, quality: res.quality } : null
   },
+  unavailableReason: (track) => kw.unavailableReason(track.id),
   lyric: (track) => kw.getLyric(track.id, track.title, track.artists[0]),
   async playlist(id) {
     const pl = await kw.getPlaylist(id)

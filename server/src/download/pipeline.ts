@@ -36,6 +36,8 @@ const REFERERS: Record<string, string> = {
   qq: 'https://y.qq.com/',
   netease: 'https://music.163.com/',
   qishui: 'https://www.douyin.com/',
+  kugou: 'https://www.kugou.com/',
+  kuwo: 'https://www.kuwo.cn/',
 }
 
 /** 主平台无可用音源时，按顺序去搜索兜底的其它平台（Apple Music 走专用回退，不在此列） */
